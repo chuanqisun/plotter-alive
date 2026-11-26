@@ -33,6 +33,7 @@
   (func (export "ptr_norm_x")        (result i32) (i32.const 0x640000))
   (func (export "ptr_norm_y")        (result i32) (i32.const 0x7A0000))
   (func (export "ptr_vis_rgba")      (result i32) (i32.const 0x900000))
+  (func (export "ptr_lut_offsets")   (result i32) (i32.const 0xA60000))
   (func (export "ptr_wells_out")     (result i32) (i32.const 0xD20000))
 
   ;; Internal buffer addresses:

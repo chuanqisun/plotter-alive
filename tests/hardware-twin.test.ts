@@ -4,8 +4,8 @@ import {
   HARDWARE_PROFILES,
   LineUsHardwareTwin,
   sampleNetworkOneWay,
-} from '../src/core/hardware-twin.ts';
-import { formatG01Mm } from '../src/core/protocol.ts';
+} from '../src/robotics/index.ts';
+import { formatG01Mm } from '../src/robotics/index.ts';
 
 describe('Hardware Twin: Servo Backlash, 1-Deep Queue & Network Chaos', () => {
   it('reproduces directional gear backlash hysteresis when reversing direction', () => {

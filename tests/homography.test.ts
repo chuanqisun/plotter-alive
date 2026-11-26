@@ -4,7 +4,7 @@ import {
   projectPoint,
   solveHomography,
   type QuadPoints,
-} from '../src/core/homography.ts';
+} from '../src/cv/index.ts';
 
 describe('Projective Homography Solver', () => {
   it('recovers exact identity mapping', () => {

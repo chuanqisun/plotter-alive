@@ -1,8 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
 import { LineUsEmulatorServer } from '../emulator/lineus-emulator.ts';
-import { WebSocketLineUsTransport } from '../src/core/transport.ts';
-import { formatG01Mm, formatG28 } from '../src/core/protocol.ts';
+import { WebSocketLineUsTransport } from '../src/robotics/index.ts';
+import { formatG01Mm, formatG28 } from '../src/robotics/index.ts';
 
 describe('End-to-End Line-us WebSocket Emulator & Transport', () => {
   let server: LineUsEmulatorServer;

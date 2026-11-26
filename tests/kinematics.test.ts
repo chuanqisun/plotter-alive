@@ -12,7 +12,7 @@ import {
   paperToMachine,
   solveIK,
   unitsToMm,
-} from '../src/core/kinematics.ts';
+} from '../src/robotics/index.ts';
 
 describe('Line-us Kinematics & Coordinate Transforms', () => {
   it('converts paper <-> machine coordinates cleanly across all 4 corners', () => {

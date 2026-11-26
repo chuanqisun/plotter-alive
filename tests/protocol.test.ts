@@ -7,8 +7,8 @@ import {
   parseHello,
   parseReply,
   validateMoveSafety,
-} from '../src/core/protocol.ts';
-import { ALL_DIAGNOSTIC_PATTERNS } from '../src/core/patterns.ts';
+} from '../src/robotics/index.ts';
+import { ALL_DIAGNOSTIC_PATTERNS } from '../src/robotics/index.ts';
 
 describe('Line-us Wire Protocol & Diagnostic Patterns', () => {
   it('parses official Line-us hello banner with quoted VERSION', () => {

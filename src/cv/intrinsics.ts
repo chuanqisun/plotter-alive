@@ -1,0 +1,615 @@
+// Camera Intrinsics & Brown-Conrady Lens Distortion Module (Zhang's Planar Calibration).
+// Pure TypeScript, zero external dependencies, optional in the CV pipeline.
+// Supports:
+//  - Brown-Conrady forward distortion & iterative inverse undistortion
+//  - Planar chessboard inner-corner detector (X-junction saddle response + grid ordering)
+//  - Zhang's closed-form intrinsics solver (Jacobi eigen on V^T V) + radial distortion (k1, k2)
+//  - Exact 1:1 millimeter printable SVG calibration chessboard generator
+//  - Synthetic barrel-distorted chessboard renderer for hardware-free testing
+
+import { solveHomography, type HomographyMatrix } from './homography.ts';
+
+export interface CameraIntrinsics {
+  width: number;
+  height: number;
+  fx: number;
+  fy: number;
+  cx: number;
+  cy: number;
+  k1: number;
+  k2: number;
+  p1: number;
+  p2: number;
+  rmsError: number;
+  sampleCount: number;
+  timestamp: string;
+}
+
+export interface BoardSpec {
+  innerCols: number; // inner corners horizontally (e.g. 6 for a 7x5 squares board)
+  innerRows: number; // inner corners vertically (e.g. 4 for a 7x5 squares board)
+  squareMm: number;  // physical square side in millimeters (e.g. 12 mm)
+}
+
+export const DEFAULT_BOARD_SPEC: BoardSpec = {
+  innerCols: 6,
+  innerRows: 4,
+  squareMm: 12,
+};
+
+/**
+ * Forward Brown-Conrady distortion:
+ * Maps an ideal undistorted pixel (ux, uy) -> raw distorted sensor pixel (dx, dy).
+ * Used to bake lens undistortion directly into the static WAT SIMD128 remap LUT at 0 ms/frame cost!
+ */
+export function distortPoint(
+  intr: CameraIntrinsics,
+  ux: number,
+  uy: number,
+): [number, number] {
+  const x = (ux - intr.cx) / intr.fx;
+  const y = (uy - intr.cy) / intr.fy;
+  const r2 = x * x + y * y;
+  const r4 = r2 * r2;
+  const radial = 1 + intr.k1 * r2 + intr.k2 * r4;
+  const xd = x * radial + 2 * intr.p1 * x * y + intr.p2 * (r2 + 2 * x * x);
+  const yd = y * radial + intr.p1 * (r2 + 2 * y * y) + 2 * intr.p2 * x * y;
+  return [xd * intr.fx + intr.cx, yd * intr.fy + intr.cy];
+}
+
+/**
+ * Iterative inverse Brown-Conrady undistortion:
+ * Maps a raw distorted camera pixel (dx, dy) -> ideal undistorted pixel (ux, uy).
+ */
+export function undistortPoint(
+  intr: CameraIntrinsics,
+  dx: number,
+  dy: number,
+  iters = 6,
+): [number, number] {
+  const xd = (dx - intr.cx) / intr.fx;
+  const yd = (dy - intr.cy) / intr.fy;
+  let x = xd;
+  let y = yd;
+  for (let i = 0; i < iters; i++) {
+    const r2 = x * x + y * y;
+    const radial = 1 + intr.k1 * r2 + intr.k2 * r2 * r2;
+    const tx = 2 * intr.p1 * x * y + intr.p2 * (r2 + 2 * x * x);
+    const ty = intr.p1 * (r2 + 2 * y * y) + 2 * intr.p2 * x * y;
+    x = (xd - tx) / radial;
+    y = (yd - ty) / radial;
+  }
+  return [x * intr.fx + intr.cx, y * intr.fy + intr.cy];
+}
+
+/** Build ordered 2D planar object points (in mm) for a chessboard inner-corner grid. */
+export function generateBoardObjectPoints(spec: BoardSpec): Array<[number, number]> {
+  const pts: Array<[number, number]> = [];
+  for (let r = 0; r < spec.innerRows; r++) {
+    for (let c = 0; c < spec.innerCols; c++) {
+      pts.push([c * spec.squareMm, r * spec.squareMm]);
+    }
+  }
+  return pts;
+}
+
+/**
+ * Normalized DLT homography solver for N >= 4 point correspondences (world -> image).
+ * Much better conditioned than 4-point DLT when fitting noisy detected chessboard corners.
+ */
+export function solveHomographyLeastSquares(
+  worldPts: Array<[number, number]>,
+  imgPts: Array<[number, number]>,
+): HomographyMatrix {
+  const n = worldPts.length;
+  if (n < 4) throw new Error('Need at least 4 correspondences');
+  if (n === 4) {
+    return solveHomography(
+      imgPts as [[number, number], [number, number], [number, number], [number, number]],
+      worldPts as [[number, number], [number, number], [number, number], [number, number]],
+    );
+  }
+
+  // Hartley normalization of world & image coordinates
+  const norm = (pts: Array<[number, number]>) => {
+    let mx = 0, my = 0;
+    for (const [x, y] of pts) { mx += x; my += y; }
+    mx /= pts.length; my /= pts.length;
+    let d = 0;
+    for (const [x, y] of pts) d += Math.hypot(x - mx, y - my);
+    const s = (Math.SQRT2 * pts.length) / Math.max(1e-9, d);
+    return {
+      pts: pts.map(([x, y]): [number, number] => [(x - mx) * s, (y - my) * s]),
+      s, mx, my,
+    };
+  };
+
+  const nw = norm(worldPts);
+  const ni = norm(imgPts);
+
+  // Build normal equations (A^T A) h = A^T b with h8 = 1 (8x8 linear system)
+  const ATA = Array.from({ length: 8 }, () => new Float64Array(8));
+  const ATb = new Float64Array(8);
+
+  for (let k = 0; k < n; k++) {
+    const [X, Y] = nw.pts[k];
+    const [u, v] = ni.pts[k];
+    const r1 = [X, Y, 1, 0, 0, 0, -u * X, -u * Y];
+    const r2 = [0, 0, 0, X, Y, 1, -v * X, -v * Y];
+    for (let i = 0; i < 8; i++) {
+      ATb[i] += r1[i] * u + r2[i] * v;
+      for (let j = 0; j < 8; j++) {
+        ATA[i][j] += r1[i] * r1[j] + r2[i] * r2[j];
+      }
+    }
+  }
+
+  const h = solveLinearSystem(ATA, ATb);
+  const Hn = [h[0], h[1], h[2], h[3], h[4], h[5], h[6], h[7], 1.0];
+
+  // Denormalize: H = T_i^{-1} * Hn * T_w
+  const Tw = [nw.s, 0, -nw.s * nw.mx, 0, nw.s, -nw.s * nw.my, 0, 0, 1];
+  const TiInv = [1 / ni.s, 0, ni.mx, 0, 1 / ni.s, ni.my, 0, 0, 1];
+  const H = mat3Mul(TiInv, mat3Mul(Hn, Tw));
+  const scale = H[8] || 1;
+  return H.map((val) => val / scale) as HomographyMatrix;
+}
+
+function mat3Mul(a: number[], b: number[]): number[] {
+  const out = new Array<number>(9).fill(0);
+  for (let r = 0; r < 3; r++) {
+    for (let c = 0; c < 3; c++) {
+      out[r * 3 + c] =
+        a[r * 3 + 0] * b[0 * 3 + c] +
+        a[r * 3 + 1] * b[1 * 3 + c] +
+        a[r * 3 + 2] * b[2 * 3 + c];
+    }
+  }
+  return out;
+}
+
+function solveLinearSystem(A_in: Float64Array[], b_in: Float64Array): Float64Array {
+  const n = b_in.length;
+  const A = A_in.map((row) => Float64Array.from(row));
+  const b = Float64Array.from(b_in);
+
+  for (let i = 0; i < n; i++) {
+    let maxR = i;
+    for (let r = i + 1; r < n; r++) {
+      if (Math.abs(A[r][i]) > Math.abs(A[maxR][i])) maxR = r;
+    }
+    [A[i], A[maxR]] = [A[maxR], A[i]];
+    const tb = b[i]; b[i] = b[maxR]; b[maxR] = tb;
+    const piv = A[i][i];
+    if (Math.abs(piv) < 1e-14) throw new Error('Singular linear system in calibration');
+    for (let c = i; c < n; c++) A[i][c] /= piv;
+    b[i] /= piv;
+    for (let r = 0; r < n; r++) {
+      if (r === i) continue;
+      const f = A[r][i];
+      for (let c = i; c < n; c++) A[r][c] -= f * A[i][c];
+      b[r] -= f * b[i];
+    }
+  }
+  return b;
+}
+
+/** Jacobi symmetric eigensolver: returns eigenvector corresponding to smallest eigenvalue of S (6x6). */
+function smallestEigenvectorSymmetric(S_in: Float64Array[]): Float64Array {
+  const n = S_in.length;
+  const A = S_in.map((r) => Float64Array.from(r));
+  const V = Array.from({ length: n }, (_, i) => {
+    const row = new Float64Array(n);
+    row[i] = 1;
+    return row;
+  });
+
+  for (let iter = 0; iter < 80; iter++) {
+    let p = 0, q = 1, maxOff = 0;
+    for (let i = 0; i < n; i++) {
+      for (let j = i + 1; j < n; j++) {
+        const av = Math.abs(A[i][j]);
+        if (av > maxOff) { maxOff = av; p = i; q = j; }
+      }
+    }
+    if (maxOff < 1e-13) break;
+    const app = A[p][p], aqq = A[q][q], apq = A[p][q];
+    const tau = (aqq - app) / (2 * apq);
+    const t = tau >= 0 ? 1 / (tau + Math.sqrt(1 + tau * tau)) : -1 / (-tau + Math.sqrt(1 + tau * tau));
+    const c = 1 / Math.sqrt(1 + t * t);
+    const s = t * c;
+
+    for (let k = 0; k < n; k++) {
+      if (k !== p && k !== q) {
+        const akp = A[k][p], akq = A[k][q];
+        A[k][p] = A[p][k] = c * akp - s * akq;
+        A[k][q] = A[q][k] = s * akp + c * akq;
+      }
+    }
+    A[p][p] = c * c * app - 2 * s * c * apq + s * s * aqq;
+    A[q][q] = s * s * app + 2 * s * c * apq + c * c * aqq;
+    A[p][q] = A[q][p] = 0;
+
+    for (let k = 0; k < n; k++) {
+      const vkp = V[k][p], vkq = V[k][q];
+      V[k][p] = c * vkp - s * vkq;
+      V[k][q] = s * vkp + c * vkq;
+    }
+  }
+
+  let minIdx = 0;
+  for (let i = 1; i < n; i++) {
+    if (A[i][i] < A[minIdx][minIdx]) minIdx = i;
+  }
+  const vec = new Float64Array(n);
+  for (let k = 0; k < n; k++) vec[k] = V[k][minIdx];
+  return vec;
+}
+
+/**
+ * Zhang's Planar Camera Calibration (2000):
+ * Estimates intrinsic matrix (fx, fy, cx, cy) + Brown-Conrady radial distortion (k1, k2)
+ * from N >= 3 views of a planar chessboard.
+ */
+export function calibrateCameraZhang(
+  viewsImagePts: Array<Array<[number, number]>>,
+  spec: BoardSpec,
+  width: number,
+  height: number,
+): CameraIntrinsics {
+  if (viewsImagePts.length < 3) {
+    throw new Error('Zhang calibration requires at least 3 distinct chessboard views');
+  }
+  const worldPts = generateBoardObjectPoints(spec);
+
+  // Build Zhang's V row for B = K^{-T} K^{-1}
+  const vij = (H: HomographyMatrix, i: number, j: number): number[] => {
+    const hi = [H[0 * 3 + i], H[1 * 3 + i], H[2 * 3 + i]];
+    const hj = [H[0 * 3 + j], H[1 * 3 + j], H[2 * 3 + j]];
+    return [
+      hi[0] * hj[0],
+      hi[0] * hj[1] + hi[1] * hj[0],
+      hi[1] * hj[1],
+      hi[2] * hj[0] + hi[0] * hj[2],
+      hi[2] * hj[1] + hi[1] * hj[2],
+      hi[2] * hj[2],
+    ];
+  };
+
+  const solveKFromHomographies = (Hs: HomographyMatrix[]) => {
+    const VTV = Array.from({ length: 6 }, () => new Float64Array(6));
+    const addRow = (row: number[]) => {
+      for (let r = 0; r < 6; r++) {
+        for (let c = 0; c < 6; c++) VTV[r][c] += row[r] * row[c];
+      }
+    };
+    for (const H of Hs) {
+      addRow(vij(H, 0, 1));
+      const v00 = vij(H, 0, 0);
+      const v11 = vij(H, 1, 1);
+      addRow(v00.map((v, idx) => v - v11[idx]));
+    }
+    const b = smallestEigenvectorSymmetric(VTV);
+    const B11 = b[0], B12 = b[1], B22 = b[2], B13 = b[3], B23 = b[4], B33 = b[5];
+    const denom = B11 * B22 - B12 * B12;
+    let cy = (B12 * B13 - B11 * B23) / denom;
+    const lam = B33 - (B13 * B13 + cy * (B12 * B13 - B11 * B23)) / B11;
+    let fx = Math.sqrt(Math.abs(lam / B11));
+    let fy = Math.sqrt(Math.abs((lam * B11) / denom));
+    const gamma = (-B12 * fx * fx * fy) / lam;
+    let cx = (gamma * cy) / fy - (B13 * fx * fx) / lam;
+    if (!Number.isFinite(fx) || !Number.isFinite(fy) || fx < width * 0.2 || fx > width * 5) {
+      fx = fy = Math.max(width, height) * 0.9;
+      cx = width * 0.5;
+      cy = height * 0.5;
+    }
+    return { fx, fy, cx, cy };
+  };
+
+  const extractExtrinsics = (H: HomographyMatrix, f_x: number, f_y: number, c_x: number, c_y: number) => {
+    const kInvMul = (col: number): [number, number, number] => {
+      const h0 = H[0 * 3 + col], h1 = H[1 * 3 + col], h2 = H[2 * 3 + col];
+      return [(h0 - c_x * h2) / f_x, (h1 - c_y * h2) / f_y, h2];
+    };
+    const r1Raw = kInvMul(0);
+    const r2Raw = kInvMul(1);
+    const tRaw = kInvMul(2);
+    const norm1 = Math.hypot(...r1Raw) || 1;
+    const norm2 = Math.hypot(...r2Raw) || 1;
+    const s = 1 / ((norm1 + norm2) * 0.5);
+    const r1: [number, number, number] = [r1Raw[0] * s, r1Raw[1] * s, r1Raw[2] * s];
+    const r2: [number, number, number] = [r2Raw[0] * s, r2Raw[1] * s, r2Raw[2] * s];
+    const t: [number, number, number] = [tRaw[0] * s, tRaw[1] * s, tRaw[2] * s];
+    if (t[2] < 0) {
+      return {
+        r1: [-r1[0], -r1[1], -r1[2]] as [number, number, number],
+        r2: [-r2[0], -r2[1], -r2[2]] as [number, number, number],
+        t: [-t[0], -t[1], -t[2]] as [number, number, number],
+      };
+    }
+    return { r1, r2, t };
+  };
+
+  // Initial pinhole estimate from raw distorted observations
+  let homographies = viewsImagePts.map((imgPts) => solveHomographyLeastSquares(worldPts, imgPts));
+  let { fx, fy, cx, cy } = solveKFromHomographies(homographies);
+  let k1 = 0;
+  let k2 = 0;
+
+  // Evaluate reprojection RMS for a given parameter set (using current extrinsics or refit)
+  const evalRms = (f_x: number, f_y: number, c_x: number, c_y: number, d1: number, d2: number) => {
+    const tmpIntr: CameraIntrinsics = {
+      width, height, fx: f_x, fy: f_y, cx: c_x, cy: c_y,
+      k1: d1, k2: d2, p1: 0, p2: 0, rmsError: 0, sampleCount: viewsImagePts.length, timestamp: '',
+    };
+    // Undistort observations with candidate (d1, d2) -> refit planar homographies -> measure residual!
+    const uViews = viewsImagePts.map((pts) => pts.map(([u, v]) => undistortPoint(tmpIntr, u, v, 5)));
+    const Hs = uViews.map((uPts) => solveHomographyLeastSquares(worldPts, uPts));
+    let sumSq = 0;
+    let total = 0;
+    for (let vIdx = 0; vIdx < Hs.length; vIdx++) {
+      const H = Hs[vIdx];
+      const obs = viewsImagePts[vIdx];
+      for (let i = 0; i < worldPts.length; i++) {
+        const [X, Y] = worldPts[i];
+        const w = H[6] * X + H[7] * Y + H[8];
+        const uIdeal = (H[0] * X + H[1] * Y + H[2]) / w;
+        const vIdeal = (H[3] * X + H[4] * Y + H[5]) / w;
+        const [uPred, vPred] = distortPoint(tmpIntr, uIdeal, vIdeal);
+        const dx = uPred - obs[i][0];
+        const dy = vPred - obs[i][1];
+        sumSq += dx * dx + dy * dy;
+        total++;
+      }
+    }
+    return { rms: Math.sqrt(sumSq / Math.max(1, total)), Hs, uViews };
+  };
+
+  // Coarse-to-fine alternating search over (k1, k2) coupled with Zhang K re-estimation!
+  // Because each view's planar homography becomes EXACT once distortion is removed, minimizing
+  // planar homography reprojection error uniquely identifies true (k1, k2) AND unbiased (fx, fy, cx, cy)!
+  let best = evalRms(fx, fy, cx, cy, 0, 0);
+  for (let candK1 = -0.45; candK1 <= 0.25; candK1 += 0.05) {
+    const r = evalRms(fx, fy, cx, cy, candK1, 0);
+    if (r.rms < best.rms) {
+      best = r;
+      k1 = candK1;
+    }
+  }
+
+  // Alternating coordinate refinement of (k1, k2) and Zhang closed-form (fx, fy, cx, cy)
+  let stepK1 = 0.04;
+  let stepK2 = 0.04;
+  for (let iter = 0; iter < 10; iter++) {
+    // Re-solve Zhang K from undistorted homographies
+    const K = solveKFromHomographies(best.Hs);
+    fx = K.fx; fy = K.fy; cx = K.cx; cy = K.cy;
+
+    // Refine k1
+    for (const delta of [-stepK1, stepK1]) {
+      const r = evalRms(fx, fy, cx, cy, k1 + delta, k2);
+      if (r.rms < best.rms) { best = r; k1 += delta; }
+    }
+    // Refine k2
+    for (const delta of [-stepK2, stepK2]) {
+      const r = evalRms(fx, fy, cx, cy, k1, k2 + delta);
+      if (r.rms < best.rms) { best = r; k2 += delta; }
+    }
+    stepK1 *= 0.65;
+    stepK2 *= 0.65;
+  }
+
+  // Final Zhang K solve on converged undistorted homographies + true 3D extrinsic RMS check
+  homographies = best.Hs;
+  const finalK = solveKFromHomographies(homographies);
+  fx = finalK.fx; fy = finalK.fy; cx = finalK.cx; cy = finalK.cy;
+
+  const intr: CameraIntrinsics = {
+    width,
+    height,
+    fx,
+    fy,
+    cx,
+    cy,
+    k1,
+    k2,
+    p1: 0,
+    p2: 0,
+    rmsError: 0,
+    sampleCount: viewsImagePts.length,
+    timestamp: new Date().toISOString(),
+  };
+
+  let sumSq = 0;
+  let totalPts = 0;
+  for (let vIdx = 0; vIdx < homographies.length; vIdx++) {
+    const { r1, r2, t } = extractExtrinsics(homographies[vIdx], fx, fy, cx, cy);
+    const obs = viewsImagePts[vIdx];
+    for (let i = 0; i < worldPts.length; i++) {
+      const [X, Y] = worldPts[i];
+      const zc = r1[2] * X + r2[2] * Y + t[2];
+      const uIdeal = fx * ((r1[0] * X + r2[0] * Y + t[0]) / zc) + cx;
+      const vIdeal = fy * ((r1[1] * X + r2[1] * Y + t[1]) / zc) + cy;
+      const [uPred, vPred] = distortPoint(intr, uIdeal, vIdeal);
+      const dx = uPred - obs[i][0];
+      const dy = vPred - obs[i][1];
+      sumSq += dx * dx + dy * dy;
+      totalPts++;
+    }
+  }
+  intr.rmsError = Math.sqrt(sumSq / Math.max(1, totalPts));
+  return intr;
+}
+
+/**
+ * Pure-TS Chessboard Inner-Corner Detector:
+ * Detects X-junction saddle corners using a ring-correlation operator, refines to sub-pixel,
+ * and orders corners onto a regular (innerCols x innerRows) lattice.
+ */
+export function detectChessboardCorners(
+  rgba: Uint8Array | Uint8ClampedArray,
+  w: number,
+  h: number,
+  spec: BoardSpec = DEFAULT_BOARD_SPEC,
+): Array<[number, number]> | null {
+  const gray = new Float32Array(w * h);
+  for (let i = 0; i < w * h; i++) {
+    const p = i * 4;
+    gray[i] = 0.299 * rgba[p] + 0.587 * rgba[p + 1] + 0.114 * rgba[p + 2];
+  }
+
+  // Saddle / X-junction corner response on a 4-pixel radius ring:
+  // At an ideal chessboard corner, opposite ring samples match while 90°-rotated pairs contrast strongly!
+  const resp = new Float32Array(w * h);
+  const r = 4;
+  const dirs: Array<[number, number]> = [
+    [r, 0], [r, r], [0, r], [-r, r],
+    [-r, 0], [-r, -r], [0, -r], [r, -r],
+  ];
+
+  let maxResp = 0;
+  for (let y = r + 2; y < h - r - 2; y++) {
+    for (let x = r + 2; x < w - r - 2; x++) {
+      const s = dirs.map(([dx, dy]) => gray[(y + dy) * w + (x + dx)]);
+      // Check two orthogonal X-junction phases (0°/45°)
+      const a0 = (s[0] + s[4]) * 0.5;
+      const b0 = (s[2] + s[6]) * 0.5;
+      const a1 = (s[1] + s[5]) * 0.5;
+      const b1 = (s[3] + s[7]) * 0.5;
+
+      const diff0 = Math.abs(a0 - b0) - Math.abs(s[0] - s[4]) - Math.abs(s[2] - s[6]);
+      const diff1 = Math.abs(a1 - b1) - Math.abs(s[1] - s[5]) - Math.abs(s[3] - s[7]);
+      const score = Math.max(diff0, diff1);
+      if (score > 28) {
+        resp[y * w + x] = score;
+        if (score > maxResp) maxResp = score;
+      }
+    }
+  }
+  if (maxResp < 35) return null;
+
+  // Non-maximum suppression (radius 7 px) + quadratic sub-pixel refinement
+  const thr = maxResp * 0.32;
+  const rawPts: Array<{ x: number; y: number; s: number }> = [];
+  const nmsR = 7;
+  for (let y = nmsR; y < h - nmsR; y++) {
+    for (let x = nmsR; x < w - nmsR; x++) {
+      const v = resp[y * w + x];
+      if (v < thr) continue;
+      let isMax = true;
+      for (let dy = -nmsR; dy <= nmsR && isMax; dy++) {
+        for (let dx = -nmsR; dx <= nmsR; dx++) {
+          if (dx === 0 && dy === 0) continue;
+          if (resp[(y + dy) * w + (x + dx)] > v) { isMax = false; break; }
+        }
+      }
+      if (isMax) {
+        const gx = resp[y * w + x + 1] - resp[y * w + x - 1];
+        const gy = resp[(y + 1) * w + x] - resp[(y - 1) * w + x];
+        const gxx = resp[y * w + x + 1] - 2 * v + resp[y * w + x - 1];
+        const gyy = resp[(y + 1) * w + x] - 2 * v + resp[(y - 1) * w + x];
+        const ox = Math.abs(gxx) > 1e-3 ? Math.max(-0.5, Math.min(0.5, -gx / (2 * gxx))) : 0;
+        const oy = Math.abs(gyy) > 1e-3 ? Math.max(-0.5, Math.min(0.5, -gy / (2 * gyy))) : 0;
+        rawPts.push({ x: x + ox, y: y + oy, s: v });
+      }
+    }
+  }
+
+  const expected = spec.innerCols * spec.innerRows;
+  if (rawPts.length < expected) return null;
+
+  // Keep strongest `expected` corners and sort into (innerRows x innerCols) row-major grid
+  rawPts.sort((a, b) => b.s - a.s);
+  const top = rawPts.slice(0, expected);
+
+  // Principal axis alignment via 2x2 covariance so tilted boards sort cleanly into rows/cols
+  let mx = 0, my = 0;
+  for (const p of top) { mx += p.x; my += p.y; }
+  mx /= expected; my /= expected;
+  let cxx = 0, cxy = 0, cyy = 0;
+  for (const p of top) {
+    const dx = p.x - mx, dy = p.y - my;
+    cxx += dx * dx; cxy += dx * dy; cyy += dy * dy;
+  }
+  const angle = 0.5 * Math.atan2(2 * cxy, cxx - cyy);
+  const ca = Math.cos(-angle), sa = Math.sin(-angle);
+  const projected = top.map((p) => ({
+    orig: p,
+    u: (p.x - mx) * ca - (p.y - my) * sa,
+    v: (p.x - mx) * sa + (p.y - my) * ca,
+  }));
+
+  // Group into `innerRows` rows by ascending `v`, then sort each row by ascending `u`
+  projected.sort((a, b) => a.v - b.v);
+  const ordered: Array<[number, number]> = [];
+  for (let rIdx = 0; rIdx < spec.innerRows; rIdx++) {
+    const row = projected.slice(rIdx * spec.innerCols, (rIdx + 1) * spec.innerCols);
+    row.sort((a, b) => a.u - b.u);
+    for (const item of row) ordered.push([item.orig.x, item.orig.y]);
+  }
+  return ordered;
+}
+
+/**
+ * Generates exact synthetic 3D-tilted chessboard corner observations through a ground-truth
+ * pinhole camera + radial distortion (for both Vitest verification and hardware-free UI testing).
+ */
+export function synthesizeDistortedBoardPose(
+  gt: CameraIntrinsics,
+  spec: BoardSpec,
+  pose: { rx: number; ry: number; rz: number; tx: number; ty: number; tz: number },
+): Array<[number, number]> {
+  const worldPts = generateBoardObjectPoints(spec);
+  const cx = Math.cos(pose.rx), sx = Math.sin(pose.rx);
+  const cy = Math.cos(pose.ry), sy = Math.sin(pose.ry);
+  const cz = Math.cos(pose.rz), sz = Math.sin(pose.rz);
+
+  // R = Rz * Ry * Rx
+  const r00 = cz * cy, r01 = cz * sy * sx - sz * cx;
+  const r10 = sz * cy, r11 = sz * sy * sx + cz * cx;
+  const r20 = -sy,     r21 = cy * sx;
+
+  // Center board around local origin
+  const halfW = ((spec.innerCols - 1) * spec.squareMm) * 0.5;
+  const halfH = ((spec.innerRows - 1) * spec.squareMm) * 0.5;
+
+  return worldPts.map(([X0, Y0]) => {
+    const X = X0 - halfW;
+    const Y = Y0 - halfH;
+    const xc = r00 * X + r01 * Y + pose.tx;
+    const yc = r10 * X + r11 * Y + pose.ty;
+    const zc = r20 * X + r21 * Y + pose.tz;
+    const uIdeal = gt.fx * (xc / zc) + gt.cx;
+    const vIdeal = gt.fy * (yc / zc) + gt.cy;
+    return distortPoint(gt, uIdeal, vIdeal);
+  });
+}
+
+/** Generate exact 1:1 millimeter printable SVG Chessboard Calibration Sheet. */
+export function buildPrintableChessboardSvg(spec: BoardSpec = DEFAULT_BOARD_SPEC): string {
+  const cols = spec.innerCols + 1;
+  const rows = spec.innerRows + 1;
+  const pad = 10;
+  const bw = cols * spec.squareMm;
+  const bh = rows * spec.squareMm;
+  const totalW = bw + pad * 2;
+  const totalH = bh + pad * 2 + 12;
+
+  const rects: string[] = [];
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      if ((r + c) % 2 === 0) {
+        rects.push(
+          `<rect x="${pad + c * spec.squareMm}" y="${pad + r * spec.squareMm}" width="${spec.squareMm}" height="${spec.squareMm}" fill="#000" />`,
+        );
+      }
+    }
+  }
+
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${totalW}mm" height="${totalH}mm" viewBox="0 0 ${totalW} ${totalH}" style="border:1px solid #000; background:#fff;">
+    <rect x="${pad}" y="${pad}" width="${bw}" height="${bh}" fill="#fff" stroke="#000" stroke-width="0.3" />
+    ${rects.join('\n    ')}
+    <line x1="${pad}" y1="${pad + bh + 6}" x2="${pad + spec.squareMm}" y2="${pad + bh + 6}" stroke="#000" stroke-width="0.5" />
+    <text x="${pad + spec.squareMm + 2}" y="${pad + bh + 7.2}" font-family="monospace" font-size="3" fill="#000">1 SQUARE = ${spec.squareMm}mm | ${spec.innerCols}x${spec.innerRows} INNER CORNERS | PRINT AT 100%</text>
+  </svg>`;
+}

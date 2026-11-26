@@ -2,9 +2,8 @@
 // Computes short lookahead G01 segments (1.5-2.5 mm) against the live rectified CV obstacle
 // grid, SDF surface normal field, and gravity wells.
 
-import { PAPER_H_MM, PAPER_W_MM, paperToMachine } from './kinematics.ts';
-import { formatG01Mm } from './protocol.ts';
-import type { CVResult, WorkloadId } from './wasm-cv.ts';
+import { PAPER_H_MM, PAPER_W_MM, paperToMachine, formatG01Mm } from '../robotics/index.ts';
+import type { CVResult, WorkloadId } from '../cv/index.ts';
 
 export interface PlannerState {
   x: number; // paper mm

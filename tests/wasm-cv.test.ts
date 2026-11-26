@@ -1,8 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { solveHomography, type QuadPoints } from '../src/core/homography.ts';
-import { WatSimdCVEngine } from '../src/core/wasm-cv.ts';
+import { solveHomography, type QuadPoints } from '../src/cv/index.ts';
+import { WatSimdCVEngine } from '../src/cv/index.ts';
 
 describe('Hand-Written WAT SIMD128 Kernel (cv_hand_simd.wasm)', () => {
   const engine = new WatSimdCVEngine();

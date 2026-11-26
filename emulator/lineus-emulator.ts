@@ -10,14 +10,16 @@
 import net from 'node:net';
 import { pathToFileURL } from 'node:url';
 import { WebSocketServer, type WebSocket } from 'ws';
-import { HOME_MM, unitsToMm } from '../src/core/kinematics.ts';
 import {
+  HOME_MM,
   HARDWARE_PROFILES,
+  parseGCode,
   sampleNetworkOneWay,
+  unitsToMm,
+  validateMoveSafety,
   type HardwareProfile,
   type NetworkProfileId,
-} from '../src/core/hardware-twin.ts';
-import { parseGCode, validateMoveSafety } from '../src/core/protocol.ts';
+} from '../src/robotics/index.ts';
 
 export interface EmulatorOptions {
   wsPort?: number;
