@@ -22,10 +22,12 @@ export default defineConfig({
     target: 'es2022',
     rollupOptions: {
       input: {
-        main: resolve(__dirname, 'index.html'),
-        diagnostics: resolve(__dirname, 'diagnostics.html'),
-        calibration: resolve(__dirname, 'calibration.html'),
-        benchmark: resolve(__dirname, 'benchmark.html'),
+        index: resolve(__dirname, 'index.html'),
+        studio: resolve(__dirname, 'studio.html'),
+        projection: resolve(__dirname, 'projection.html'),
+        intrinsics: resolve(__dirname, 'intrinsics.html'),
+        cvUtility: resolve(__dirname, 'cv-utility.html'),
+        robotics: resolve(__dirname, 'robotics.html'),
       },
     },
   },

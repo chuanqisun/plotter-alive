@@ -1,34 +1,43 @@
-import { loadCalibration } from '../core/calibration-store.ts';
+import {
+  CameraManager,
+  WatSimdCVEngine,
+  getActiveIntrinsics,
+  loadCalibration,
+  populateCameraSelect,
+  saveCalibration,
+  solveHomography,
+  type CVResult,
+  type HomographyMatrix,
+  type InkSepMode,
+  type QuadPoints,
+  type WorkloadId,
+} from '../cv/index.ts';
 import {
   CameraDelayQueue,
   HARDWARE_PROFILES,
   LineUsHardwareTwin,
-  type HardwareProfile,
-  type NetworkProfileId,
-} from '../core/hardware-twin.ts';
-import { solveHomography, type HomographyMatrix, type QuadPoints } from '../core/homography.ts';
-import {
   PAPER_H_MM,
   PAPER_W_MM,
   PAPER_X_MIN_MM,
   PAPER_Y_MAX_MM,
+  WebSocketLineUsTransport,
+  formatG28,
   machineToPaper,
   paperToMachine,
-} from '../core/kinematics.ts';
-import { createPlannerState, planNextSegment, type PlannerState } from '../core/planner.ts';
-import { formatG28 } from '../core/protocol.ts';
-import { WebSocketLineUsTransport } from '../core/transport.ts';
+  type HardwareProfile,
+  type NetworkProfileId,
+} from '../robotics/index.ts';
 import {
-  WatSimdCVEngine,
-  type CVResult,
-  type InkSepMode,
-  type WorkloadId,
-} from '../core/wasm-cv.ts';
+  createPlannerState,
+  planNextSegment,
+  type PlannerState,
+} from '../prototypes/kinetic-planner.ts';
 import { mountNav, setNavStatus } from '../ui/nav.ts';
 
 mountNav('studio', '// loading WAT SIMD128...');
 
 const cal = loadCalibration();
+const camMgr = new CameraManager();
 
 const stageCanvas = document.getElementById('stageCanvas') as HTMLCanvasElement;
 const sctx = stageCanvas.getContext('2d')!;
@@ -43,14 +52,20 @@ const selWorkload = document.getElementById('selWorkload') as HTMLSelectElement;
 const selPen = document.getElementById('selPen') as HTMLSelectElement;
 const selTarget = document.getElementById('selTarget') as HTMLSelectElement;
 const selProfile = document.getElementById('selProfile') as HTMLSelectElement;
-const selSource = document.getElementById('selSource') as HTMLSelectElement;
+const selCamera = document.getElementById('selCamera') as HTMLSelectElement;
+const btnRefreshCams = document.getElementById('btnRefreshCams') as HTMLButtonElement;
+const chkIntrinsics = document.getElementById('chkIntrinsics') as HTMLInputElement;
 const selRes = document.getElementById('selRes') as HTMLSelectElement;
 const selSep = document.getElementById('selSep') as HTMLSelectElement;
 const inpWsUrl = document.getElementById('inpWsUrl') as HTMLInputElement;
 const btnWsConnect = document.getElementById('btnWsConnect') as HTMLButtonElement;
 const wsStateEl = document.getElementById('wsState') as HTMLSpanElement;
 const wrapWs = document.getElementById('wrapWs') as HTMLSpanElement;
+
 inpWsUrl.value = cal.endpointUrl;
+chkIntrinsics.checked = cal.useIntrinsics && Boolean(cal.intrinsics);
+chkIntrinsics.disabled = !cal.intrinsics;
+if (!cal.intrinsics) chkIntrinsics.title = 'No camera intrinsics calibrated yet (optional — configure in 03 INTRINSICS)';
 
 const GT_W = 480;
 const GT_H = 720;
@@ -59,18 +74,15 @@ const CAM_W = 480;
 const CAM_H = 360;
 
 const humanC = document.createElement('canvas');
-humanC.width = GT_W;
-humanC.height = GT_H;
+humanC.width = GT_W; humanC.height = GT_H;
 const hctx = humanC.getContext('2d')!;
 
 const plotC = document.createElement('canvas');
-plotC.width = GT_W;
-plotC.height = GT_H;
+plotC.width = GT_W; plotC.height = GT_H;
 const pctx = plotC.getContext('2d')!;
 
 const rawCamC = document.createElement('canvas');
-rawCamC.width = CAM_W;
-rawCamC.height = CAM_H;
+rawCamC.width = CAM_W; rawCamC.height = CAM_H;
 const rawCamCtx = rawCamC.getContext('2d', { willReadFrequently: true })!;
 
 const trajMaskC = document.createElement('canvas');
@@ -90,7 +102,6 @@ let cvH = 360;
 let activeQuad: QuadPoints = cal.simQuad;
 let hDst2Src: HomographyMatrix = solveHomography(activeQuad, [[0, 0], [cvW, 0], [cvW, cvH], [0, cvH]]);
 let latestCV: CVResult | null = null;
-let webcamStream: MediaStream | null = null;
 
 let isRunning = false;
 let isPlacing = false;
@@ -132,13 +143,10 @@ function configureResolution(): void {
   cvH = h;
   cvCanvas.width = w;
   cvCanvas.height = h;
-  trajMaskC.width = w;
-  trajMaskC.height = h;
-  armMaskC.width = w;
-  armMaskC.height = h;
-  hardMaskC.width = w;
-  hardMaskC.height = h;
-  activeQuad = selSource.value === 'webcam' ? cal.webcamQuad : cal.simQuad;
+  trajMaskC.width = w; trajMaskC.height = h;
+  armMaskC.width = w; armMaskC.height = h;
+  hardMaskC.width = w; hardMaskC.height = h;
+  activeQuad = selCamera.value === 'sim' ? cal.simQuad : cal.webcamQuad;
   hDst2Src = solveHomography(activeQuad, [[0, 0], [w, 0], [w, h], [0, h]]);
   if (cvEngine.ready) cvEngine.configure(w, h);
   latestCV = null;
@@ -164,19 +172,15 @@ function renderSyntheticCamera(nowMs: number): Uint8ClampedArray {
 
     rawCamCtx.fillStyle = '#f8f8f6';
     rawCamCtx.beginPath();
-    rawCamCtx.moveTo(x0t, y0t);
-    rawCamCtx.lineTo(x1t, y1t);
-    rawCamCtx.lineTo(x1b, y1b);
-    rawCamCtx.lineTo(x0b, y0b);
+    rawCamCtx.moveTo(x0t, y0t); rawCamCtx.lineTo(x1t, y1t);
+    rawCamCtx.lineTo(x1b, y1b); rawCamCtx.lineTo(x0b, y0b);
     rawCamCtx.closePath();
     rawCamCtx.fill();
 
     rawCamCtx.save();
     rawCamCtx.beginPath();
-    rawCamCtx.moveTo(x0t, y0t);
-    rawCamCtx.lineTo(x1t + 0.8, y1t);
-    rawCamCtx.lineTo(x1b + 0.8, y1b);
-    rawCamCtx.lineTo(x0b, y0b);
+    rawCamCtx.moveTo(x0t, y0t); rawCamCtx.lineTo(x1t + 0.8, y1t);
+    rawCamCtx.lineTo(x1b + 0.8, y1b); rawCamCtx.lineTo(x0b, y0b);
     rawCamCtx.closePath();
     rawCamCtx.clip();
 
@@ -204,7 +208,6 @@ function renderSyntheticCamera(nowMs: number): Uint8ClampedArray {
     return [tx + (bx - tx) * v, ty + (by - ty) * v];
   };
 
-  // Overhead Line-us arm silhouette in camera view
   const pBase = machineToPaper(0, 0);
   const pElb = machineToPaper(hwTwin.elbowX, hwTwin.elbowY);
   const pPen = machineToPaper(hwTwin.physX, hwTwin.physY);
@@ -222,21 +225,16 @@ function renderSyntheticCamera(nowMs: number): Uint8ClampedArray {
   rawCamCtx.lineTo(cPen[0], cPen[1]);
   rawCamCtx.stroke();
   rawCamCtx.fillStyle = '#000';
-  rawCamCtx.beginPath();
-  rawCamCtx.arc(cPen[0], cPen[1], 7, 0, Math.PI * 2);
-  rawCamCtx.fill();
+  rawCamCtx.beginPath(); rawCamCtx.arc(cPen[0], cPen[1], 7, 0, Math.PI * 2); rawCamCtx.fill();
   rawCamCtx.restore();
 
   if ((document.getElementById('chkHand') as HTMLInputElement).checked) {
     const hx = 240 + Math.sin(nowMs * 0.0022) * 140;
     const hy = 180 + Math.cos(nowMs * 0.0017) * 90;
     rawCamCtx.fillStyle = 'rgba(180,120,90,0.9)';
-    rawCamCtx.beginPath();
-    rawCamCtx.ellipse(hx, hy, 42, 20, 0.35, 0, Math.PI * 2);
-    rawCamCtx.fill();
+    rawCamCtx.beginPath(); rawCamCtx.ellipse(hx, hy, 42, 20, 0.35, 0, Math.PI * 2); rawCamCtx.fill();
   }
 
-  // Lamp vignette + subtle CMOS noise
   const grad = rawCamCtx.createRadialGradient(210, 140, 40, 240, 180, 280);
   grad.addColorStop(0, 'rgba(255,255,255,0)');
   grad.addColorStop(1, 'rgba(0,0,0,0.2)');
@@ -273,6 +271,15 @@ function captureWebcamFrame(): Uint8ClampedArray | null {
   if (!webcamVideo.videoWidth) return null;
   rawCamCtx.drawImage(webcamVideo, 0, 0, CAM_W, CAM_H);
   cctx.drawImage(rawCamC, 0, 0, camCanvas.width, camCanvas.height);
+  const sx = camCanvas.width / CAM_W;
+  const sy = camCanvas.height / CAM_H;
+  cctx.strokeStyle = '#000';
+  cctx.lineWidth = 1;
+  cctx.beginPath();
+  cctx.moveTo(activeQuad[0][0] * sx, activeQuad[0][1] * sy);
+  for (let i = 1; i < 4; i++) cctx.lineTo(activeQuad[i][0] * sx, activeQuad[i][1] * sy);
+  cctx.closePath();
+  cctx.stroke();
   return new Uint8ClampedArray(rawCamCtx.getImageData(0, 0, CAM_W, CAM_H).data);
 }
 
@@ -344,11 +351,9 @@ function buildMasks(): { trajU8: Uint8Array; armU8: Uint8Array; hardU8: Uint8Arr
 function dispatchGCode(nowMs: number, cmd: string): void {
   gcodeLog.push(cmd);
   if (gcodeLog.length > 4000) gcodeLog.shift();
-
   if (selTarget.value === 'ws' && wsClient && wsClient.state === 'CONNECTED') {
     wsClient.send(cmd).catch(() => {});
   }
-  // Always mirror in local hardware twin for visual arm rendering & ink tracking
   hwTwin.sendRawGCode(nowMs, cmd, profile);
 }
 
@@ -375,7 +380,6 @@ function renderStage(): void {
   sctx.fillStyle = '#fff';
   sctx.fillRect(0, 0, stageCanvas.width, stageCanvas.height);
 
-  // Drafting 10mm desk grid
   sctx.strokeStyle = '#eee';
   sctx.lineWidth = 1;
   for (let x = -10; x <= 100; x += 10) {
@@ -387,7 +391,6 @@ function renderStage(): void {
     sctx.beginPath(); sctx.moveTo(0, p.y); sctx.lineTo(stageCanvas.width, p.y); sctx.stroke();
   }
 
-  // 60x90 mm paper sheet
   const tl = mm2s(PAPER_X_MIN_MM, PAPER_Y_MAX_MM);
   const br = mm2s(PAPER_X_MIN_MM + PAPER_W_MM, PAPER_Y_MAX_MM - PAPER_H_MM);
   sctx.fillStyle = '#fff';
@@ -411,7 +414,6 @@ function renderStage(): void {
     sctx.setLineDash([]);
   }
 
-  // Planned host lookahead crosshair
   const pMach = paperToMachine(plan.x, plan.y);
   const pPx = mm2s(pMach.x, pMach.y);
   sctx.strokeStyle = '#000';
@@ -421,7 +423,6 @@ function renderStage(): void {
   sctx.moveTo(pPx.x, pPx.y - 4); sctx.lineTo(pPx.x, pPx.y + 4);
   sctx.stroke();
 
-  // Line-us body + 2-link mechanical arm
   const b1 = mm2s(-10, 18);
   const b2 = mm2s(8, -18);
   sctx.fillStyle = '#fff';
@@ -534,7 +535,6 @@ stageCanvas.addEventListener('pointerup', () => {
   lastDrawPt = null;
 });
 
-// UI controls
 const btnPlay = document.getElementById('btnPlay') as HTMLButtonElement;
 btnPlay.onclick = () => {
   isRunning = !isRunning;
@@ -589,6 +589,33 @@ selTarget.onchange = () => {
   wrapWs.style.display = selTarget.value === 'ws' ? 'inline' : 'none';
 };
 
+chkIntrinsics.onchange = () => {
+  cal.useIntrinsics = chkIntrinsics.checked;
+  saveCalibration(cal);
+};
+
+async function switchCamera(deviceId: string): Promise<void> {
+  if (deviceId === 'sim') {
+    camMgr.stop();
+  } else {
+    try {
+      await camMgr.start(webcamVideo, deviceId, CAM_W, CAM_H, 60);
+    } catch (err) {
+      alert(`Camera failed: ${(err as Error).message}`);
+      selCamera.value = 'sim';
+      camMgr.stop();
+    }
+  }
+  cal.cameraDeviceId = selCamera.value;
+  saveCalibration(cal);
+  configureResolution();
+}
+
+selCamera.onchange = () => { void switchCamera(selCamera.value); };
+btnRefreshCams.onclick = async () => {
+  await populateCameraSelect(selCamera, camMgr, cal.cameraDeviceId, true);
+};
+
 btnWsConnect.onclick = async () => {
   if (wsClient && wsClient.state === 'CONNECTED') {
     wsClient.disconnect();
@@ -609,22 +636,6 @@ btnWsConnect.onclick = async () => {
   }
 };
 
-selSource.onchange = async () => {
-  if (selSource.value === 'webcam') {
-    try {
-      webcamStream = await navigator.mediaDevices.getUserMedia({ video: { width: CAM_W, height: CAM_H, frameRate: { ideal: 60 } } });
-      webcamVideo.srcObject = webcamStream;
-    } catch (e) {
-      alert(`Webcam unavailable: ${(e as Error).message}`);
-      selSource.value = 'simcam';
-    }
-  } else if (webcamStream) {
-    webcamStream.getTracks().forEach((t) => t.stop());
-    webcamStream = null;
-  }
-  configureResolution();
-};
-
 const bindRange = (id: string, valId: string) => {
   const el = document.getElementById(id) as HTMLInputElement;
   const v = document.getElementById(valId) as HTMLElement;
@@ -642,13 +653,14 @@ function loop(now: number): void {
   pushRing(frameTimes, dtMs);
 
   if (camQueue.shouldCapture(now, profile.camFps)) {
-    const frame = selSource.value === 'webcam' ? captureWebcamFrame() : renderSyntheticCamera(now);
+    const frame = selCamera.value === 'sim' ? renderSyntheticCamera(now) : captureWebcamFrame();
     if (frame) camQueue.enqueue(now, frame, profile.camDelayMs, profile.camJitterMs);
   }
 
   const ready = camQueue.popLatestReady(now);
   if (ready && cvEngine.ready) {
     const { trajU8, armU8, hardU8 } = buildMasks();
+    const activeIntr = chkIntrinsics.checked ? getActiveIntrinsics(cal) : null;
     latestCV = cvEngine.process(ready.rgba, CAM_W, CAM_H, hDst2Src, trajU8, armU8, hardU8, {
       workload: Number(selWorkload.value) as WorkloadId,
       sepMode: Number(selSep.value) as InkSepMode,
@@ -657,6 +669,7 @@ function loop(now: number): void {
       persistFrames: cal.persistFrames,
       useArmMask: (document.getElementById('chkArmMask') as HTMLInputElement).checked,
       denoise: true,
+      intrinsics: activeIntr,
     });
     pushRing(cvTimes, latestCV.timings.totalMs);
     cvFrameCount++;
@@ -703,7 +716,7 @@ function loop(now: number): void {
 
   telEl.textContent =
 `RENDER FPS  : ${(1000 / Math.max(1, meanF)).toFixed(1)} fps | CV: ${measuredCvFps.toFixed(1)} Hz (${cvW}x${cvH})
-WAT SIMD128 : p50=${pct(cvTimes, 0.5).toFixed(2)}ms p95=${pct(cvTimes, 0.95).toFixed(2)}ms
+WAT SIMD128 : p50=${pct(cvTimes, 0.5).toFixed(2)}ms p95=${pct(cvTimes, 0.95).toFixed(2)}ms | INTR:${chkIntrinsics.checked ? 'ON' : 'OFF'}
   STAGES    : warp=${(tCv?.warpMs ?? 0).toFixed(2)} cls=${(tCv?.classifyMs ?? 0).toFixed(2)} sdf=${(tCv?.fieldsMs ?? 0).toFixed(2)} ms
 -------------------------------------------
 UVC DELAY   : ${camQueue.lastDeliveredLatencyMs.toFixed(1)} ms (${profile.camFps} fps)
@@ -718,8 +731,10 @@ BOUNCES/INK : ${plan.bounces} | ${totalInkMm.toFixed(1)} mm | WELLS:${latestCV?.
 }
 
 (async () => {
+  await populateCameraSelect(selCamera, camMgr, cal.cameraDeviceId, false);
   await cvEngine.initFromUrl('/cv_hand_simd.wasm');
-  setNavStatus(`// WAT SIMD128 READY (${(cvEngine.binaryBytes / 1024).toFixed(2)} KB)`);
+  setNavStatus(`// WAT SIMD128 (${(cvEngine.binaryBytes / 1024).toFixed(2)} KB)`);
+  if (selCamera.value !== 'sim') await switchCamera(selCamera.value);
   configureResolution();
   loadWorkloadPreset(0);
   requestAnimationFrame(loop);

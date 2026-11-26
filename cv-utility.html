@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>04 CV SANDBOX // plotter-alive</title>
+  <link rel="stylesheet" href="/src/styles/minimal.css" />
+</head>
+<body>
+  <nav id="app-nav"></nav>
+
+  <div class="bar">
+    <label>CAMERA:
+      <select id="selCamera"></select>
+    </label>
+    <button id="btnRefreshCams">SCAN CAMS</button>
+    <label>RES:
+      <select id="selRes">
+        <option value="120x180">120x180</option>
+        <option value="240x360" selected>240x360</option>
+        <option value="480x720">480x720</option>
+      </select>
+    </label>
+    <label>WORKLOAD:
+      <select id="selWorkload">
+        <option value="0">W1 WALLS</option>
+        <option value="2" selected>W3 GRAVITY WELLS</option>
+      </select>
+    </label>
+    <label>SEP:
+      <select id="selSep">
+        <option value="0">HYBRID</option>
+        <option value="1">CHROMA</option>
+        <option value="2">TRAJ-MASK</option>
+      </select>
+    </label>
+    <label>SAT:<input id="rngSat" type="range" min="20" max="180" value="72" style="width:60px;" /><span id="valSat">72</span></label>
+    <label>VAL:<input id="rngVal" type="range" min="80" max="240" value="195" style="width:60px;" /><span id="valVal">195</span></label>
+    <label>PERSIST:<input id="rngPersist" type="range" min="1" max="8" value="2" style="width:45px;" /><span id="valPersist">2</span>f</label>
+    <label><input id="chkDenoise" type="checkbox" checked />DENOISE</label>
+    <label><input id="chkNormals" type="checkbox" checked />SDF NORMALS</label>
+    <label><input id="chkIntr" type="checkbox" />INTRINSICS</label>
+    <button id="btnSaveTuning">SAVE TUNING</button>
+  </div>
+
+  <div class="grid">
+    <div class="panel">
+      <div class="panel-title">LIVE CV OUTPUT // RECTIFIED RGB &amp; WAT SIMD128 FIELD + SDF NORMALS</div>
+      <div style="display:flex; gap:10px; align-items:flex-start;">
+        <div>
+          <div class="muted" style="margin-bottom:3px;">RECTIFIED RGB</div>
+          <canvas id="rgbCanvas" width="240" height="360"></canvas>
+          <video id="cvVideo" autoplay playsinline muted style="display:none;"></video>
+        </div>
+        <div>
+          <div class="muted" style="margin-bottom:3px;">OBSTACLES + SDF NORMALS + WELLS</div>
+          <canvas id="fieldCanvas" width="240" height="360" style="image-rendering:pixelated;"></canvas>
+        </div>
+      </div>
+      <pre id="liveCvStats" style="margin-top:8px; height:76px;"></pre>
+    </div>
+
+    <div class="panel" style="flex:1; min-width:380px;">
+      <div class="panel-title">60 FPS KERNEL BENCHMARK &amp; SELF-TEST</div>
+      <div style="margin-bottom:8px; display:flex; gap:8px; align-items:center;">
+        <button id="btnRunBench">RUN 120-FRAME STRESS MATRIX</button>
+        <span id="benchStatus" class="muted">Ready.</span>
+      </div>
+      <table>
+        <thead>
+          <tr><th>RES</th><th>MODE</th><th>WARP</th><th>CLS</th><th>SDF</th><th>MEAN (P95)</th><th>FPS</th><th>60FPS</th></tr>
+        </thead>
+        <tbody id="benchRows">
+          <tr><td colspan="8" class="muted">Click RUN to benchmark cv_hand_simd.wasm on this CPU.</td></tr>
+        </tbody>
+      </table>
+      <div class="panel-title" style="margin-top:10px;">CORRECTNESS ASSERTIONS</div>
+      <pre id="assertOut" style="height:145px;">Waiting for run...</pre>
+    </div>
+  </div>
+
+  <script type="module" src="/src/pages/cv-utility.ts"></script>
+</body>
+</html>

@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>02 PROJECTION // plotter-alive</title>
+  <link rel="stylesheet" href="/src/styles/minimal.css" />
+</head>
+<body>
+  <nav id="app-nav"></nav>
+
+  <div class="bar no-print">
+    <label>CAMERA:
+      <select id="selCamera"></select>
+    </label>
+    <button id="btnRefreshCams">SCAN CAMS</button>
+    <button id="btnPick4">CLICK 4 CORNERS (TL→TR→BR→BL)</button>
+    <label><input id="chkUseIntr" type="checkbox" />APPLY INTRINSICS</label>
+    <label><input id="chkSimDistort" type="checkbox" />SIM BARREL DISTORTION</label>
+    <button id="btnSave">SAVE PROJECTION</button>
+    <button id="btnReset">RESET QUAD</button>
+    <button id="btnPrint">PRINT 1:1 60x90mm SHEET</button>
+    <span id="statusMsg" class="muted">Drag any corner or click PICK 4 CORNERS.</span>
+  </div>
+
+  <div class="grid no-print">
+    <div class="panel">
+      <div class="panel-title">1. FIXED CAMERA VIEW // SELECT 4 PAPER CORNERS (TL, TR, BR, BL)</div>
+      <div style="display:flex; gap:10px; align-items:flex-start;">
+        <canvas id="camCanvas" width="480" height="360" style="cursor:crosshair;"></canvas>
+        <div>
+          <div class="muted" style="margin-bottom:3px;">4x PRECISION LOUPE</div>
+          <canvas id="loupeCanvas" width="128" height="128" style="image-rendering:pixelated;"></canvas>
+          <pre id="cornerCoords" style="width:128px; height:210px; margin-top:6px;"></pre>
+        </div>
+      </div>
+      <video id="camVideo" autoplay playsinline muted style="display:none;"></video>
+    </div>
+
+    <div class="panel">
+      <div class="panel-title">2. LIVE RECTIFIED 60x90mm OUTPUT (WAT SIMD128 LUT)</div>
+      <div style="display:flex; gap:10px; align-items:flex-start;">
+        <div>
+          <div class="muted" style="margin-bottom:3px;">RECTIFIED RGB</div>
+          <canvas id="warpRgbCanvas" width="240" height="360" style="width:200px; height:300px;"></canvas>
+        </div>
+        <div>
+          <div class="muted" style="margin-bottom:3px;">EXTRACTED MASK</div>
+          <canvas id="warpMaskCanvas" width="240" height="360" style="width:200px; height:300px; image-rendering:pixelated;"></canvas>
+        </div>
+      </div>
+      <pre id="homographyOut" style="margin-top:8px; height:84px;"></pre>
+    </div>
+  </div>
+
+  <div class="panel" style="margin-top:14px;">
+    <div class="panel-title no-print">3. PRINTABLE 1:1 60x90mm PAPER REGISTRATION TARGET (PRINT AT 100% SCALE)</div>
+    <div id="printSheet"></div>
+  </div>
+
+  <script type="module" src="/src/pages/projection.ts"></script>
+</body>
+</html>

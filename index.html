@@ -3,118 +3,78 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>01 STUDIO // plotter-alive</title>
+  <title>PLOTTER-ALIVE // SYSTEM INDEX</title>
   <link rel="stylesheet" href="/src/styles/minimal.css" />
 </head>
 <body>
   <nav id="app-nav"></nav>
 
-  <!-- Row 1: Transport & Workload -->
-  <div class="bar">
-    <button id="btnPlay">START</button>
-    <button id="btnRelaunch">RELAUNCH</button>
-    <button id="btnHome">HOME (G28)</button>
-    <button id="btnClearPlot">CLR PLOT</button>
-    <button id="btnClearAll">CLR ALL</button>
-    <button id="btnExport">EXPORT .GCODE</button>
-    <span>|</span>
-    <label>WORKLOAD:
-      <select id="selWorkload">
-        <option value="0">1. RICOCHET DIALOGUE</option>
-        <option value="1">2. EROSION &amp; MEMORY</option>
-        <option value="2">3. REFRACTION &amp; GRAVITY</option>
-      </select>
-    </label>
-    <label>PEN:
-      <select id="selPen">
-        <option value="blue_thin">BLUE 2mm</option>
-        <option value="red_thin">RED 2mm</option>
-        <option value="purple_thick">PURPLE 6mm (WELL)</option>
-        <option value="black_thin">BLACK 2mm (MASK TEST)</option>
-        <option value="eraser">ERASER</option>
-      </select>
-    </label>
-    <span id="wrapHarden" style="display:none;">
-      HARDEN:<input id="rngHarden" type="range" min="1.5" max="10" step="0.5" value="4.0" style="width:65px;" /><span id="valHarden">4.0</span>s
-    </span>
-    <span id="wrapGrav" style="display:none;">
-      G:<input id="rngGrav" type="range" min="40" max="360" step="20" value="180" style="width:65px;" /><span id="valGrav">180</span>
-    </span>
-  </div>
-
-  <!-- Row 2: Device Target, Network Chaos & Optical Pipeline -->
-  <div class="bar">
-    <label>TARGET:
-      <select id="selTarget">
-        <option value="twin">IN-BROWSER HARDWARE TWIN</option>
-        <option value="ws">LIVE WEBSOCKET (EMULATOR / LINE-US)</option>
-      </select>
-    </label>
-    <span id="wrapWs" style="display:none;">
-      <input id="inpWsUrl" type="text" value="ws://localhost:1338" style="width:170px;" />
-      <button id="btnWsConnect">CONNECT</button>
-      <span id="wsState">[DISCONNECTED]</span>
-    </span>
-    <label>HW PROFILE:
-      <select id="selProfile">
-        <option value="dedicated">DEDICATED AP (4ms RTT / 60fps)</option>
-        <option value="shared">SHARED WI-FI + DTIM (14ms / 30fps)</option>
-        <option value="nagle">NAGLE ON (+40ms STALLS)</option>
-        <option value="lossy">LOSSY EXHIBITION (DTIM + RETX)</option>
-        <option value="ideal">IDEAL ZERO-LATENCY</option>
-      </select>
-    </label>
-    <label>INPUT:
-      <select id="selSource">
-        <option value="simcam">SIM OVERHEAD CAM</option>
-        <option value="webcam">LIVE WEBCAM</option>
-      </select>
-    </label>
-    <label>CV RES:
-      <select id="selRes">
-        <option value="120x180">120x180</option>
-        <option value="240x360" selected>240x360</option>
-        <option value="480x720">480x720</option>
-      </select>
-    </label>
-    <label>SEP:
-      <select id="selSep">
-        <option value="0">HYBRID</option>
-        <option value="1">CHROMA</option>
-        <option value="2">TRAJ-MASK</option>
-      </select>
-    </label>
-    <label>SPEED:<input id="rngSpeed" type="range" min="20" max="80" step="5" value="45" style="width:55px;" /><span id="valSpeed">45</span>mm/s</label>
-    <label>SEG:<input id="rngSeg" type="range" min="1.0" max="5.0" step="0.5" value="2.0" style="width:50px;" /><span id="valSeg">2.0</span>mm</label>
-    <label><input id="chkHand" type="checkbox" />HAND OCCLUSION</label>
-    <label><input id="chkArmMask" type="checkbox" checked />ARM-MASK</label>
-  </div>
-
-  <!-- Main Workspace -->
   <div class="grid">
-    <div class="panel">
-      <div class="panel-title">PHYSICAL DESK // 60x90mm SAFE WORKSPACE (X:700..1900, Y:-900..900)</div>
-      <canvas id="stageCanvas" width="480" height="432" style="cursor:crosshair;"></canvas>
+    <!-- Left: Minimal System Navigation Directory -->
+    <div class="panel" style="flex:1; min-width:380px;">
+      <div class="panel-title">PROTOTYPES</div>
+      <table>
+        <thead>
+          <tr><th style="width:130px;">MODULE</th><th>DESCRIPTION</th><th style="width:76px;">OPEN</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>01 STUDIO</strong></td>
+            <td>Kinetic Dialogue (3 Workloads: Ricochet, Erosion &amp; Memory, Refraction &amp; Gravity). Real-time WAT SIMD128 CV + Line-us Twin / Live WebSocket.</td>
+            <td><a href="./studio.html"><button>LAUNCH</button></a></td>
+          </tr>
+        </tbody>
+      </table>
+
+      <div class="panel-title" style="margin-top:14px;">COMPUTER VISION UTILITIES (src/cv)</div>
+      <table>
+        <thead>
+          <tr><th style="width:130px;">UTILITY</th><th>DESCRIPTION</th><th style="width:76px;">OPEN</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>02 PROJECTION</strong></td>
+            <td>Fixed-camera projection mapping. Select any webcam, pick/drag 4 paper corners with 4x crosshair loupe, print 1:1 60x90mm registration sheet, save homography.</td>
+            <td><a href="./projection.html"><button>OPEN</button></a></td>
+          </tr>
+          <tr>
+            <td><strong>03 INTRINSICS</strong></td>
+            <td>Optional camera intrinsics calibration (Zhang planar solver + Brown-Conrady k1/k2). Print 1:1 chessboard, capture poses, export/import JSON, toggle in pipeline.</td>
+            <td><a href="./intrinsics.html"><button>OPEN</button></a></td>
+          </tr>
+          <tr>
+            <td><strong>04 CV SANDBOX</strong></td>
+            <td>Stand-alone real-time CV exerciser. Test any webcam with WAT SIMD128 ink separation, Chamfer SDF normal vectors, gravity wells, and 60 FPS stress profiler.</td>
+            <td><a href="./cv-utility.html"><button>OPEN</button></a></td>
+          </tr>
+        </tbody>
+      </table>
+
+      <div class="panel-title" style="margin-top:14px;">ROBOTICS UTILITIES (src/robotics)</div>
+      <table>
+        <thead>
+          <tr><th style="width:130px;">UTILITY</th><th>DESCRIPTION</th><th style="width:76px;">OPEN</th></tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>05 ROBOTICS</strong></td>
+            <td>Stand-alone real-time Line-us exerciser &amp; diagnostics (real hardware or local emulator). Click-to-jog 60x90mm pad, boundary/backlash/cam patterns, RTT probe, G-code REPL.</td>
+            <td><a href="./robotics.html"><button>OPEN</button></a></td>
+          </tr>
+        </tbody>
+      </table>
     </div>
 
-    <div class="panel">
-      <div class="panel-title">OPTICAL FEED // TILTED CAMERA &amp; WAT SIMD128 FIELD</div>
-      <div style="display:flex; gap:10px; align-items:flex-start;">
-        <div>
-          <div class="muted" style="margin-bottom:3px;">RAW CAM (480x360)</div>
-          <canvas id="camCanvas" width="240" height="180"></canvas>
-          <video id="webcamVideo" autoplay playsinline muted style="display:none;"></video>
-        </div>
-        <div>
-          <div class="muted" style="margin-bottom:3px;">WAT SIMD128 MASK</div>
-          <canvas id="cvCanvas" width="240" height="360" style="width:120px; height:180px; image-rendering:pixelated;"></canvas>
-        </div>
+    <!-- Right: Persisted Pipeline Configuration Snapshot -->
+    <div class="panel" style="width:360px;">
+      <div class="panel-title">ACTIVE PIPELINE CONFIGURATION</div>
+      <pre id="configReadout" style="height:280px;"></pre>
+      <div style="margin-top:8px; display:flex; gap:6px;">
+        <button id="btnResetAll">RESET STORED CONFIG</button>
       </div>
-      <div class="panel-title" style="margin-top:10px;">REAL-TIME TELEMETRY</div>
-      <pre id="telemetry" style="width:372px; height:206px;"></pre>
     </div>
   </div>
 
-  <script type="module" src="/src/pages/studio.ts"></script>
+  <script type="module" src="/src/pages/index.ts"></script>
 </body>
 </html>
