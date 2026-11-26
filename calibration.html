@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>03 CALIBRATION // plotter-alive</title>
+  <link rel="stylesheet" href="/src/styles/minimal.css" />
+</head>
+<body>
+  <nav id="app-nav"></nav>
+
+  <div class="bar no-print">
+    <label>CAMERA SOURCE:
+      <select id="selCam">
+        <option value="sim">SIMULATED OVERHEAD RIG</option>
+        <option value="webcam">LIVE WEBCAM (getUserMedia)</option>
+      </select>
+    </label>
+    <label>SAT THR:<input id="rngSat" type="range" min="20" max="180" value="72" style="width:70px;" /><span id="valSat">72</span></label>
+    <label>VAL THR:<input id="rngVal" type="range" min="80" max="240" value="195" style="width:70px;" /><span id="valVal">195</span></label>
+    <label>PERSIST:<input id="rngPersist" type="range" min="1" max="8" value="2" style="width:55px;" /><span id="valPersist">2</span>f</label>
+    <button id="btnSave">SAVE TO STUDIO</button>
+    <button id="btnReset">RESET DEFAULTS</button>
+    <button id="btnPrint">PRINT 1:1 60x90mm TARGET</button>
+    <span id="saveMsg" class="muted"></span>
+  </div>
+
+  <div class="grid no-print">
+    <div class="panel">
+      <div class="panel-title">1. DRAG 4 FIDUCIAL CORNERS ON CAMERA FEED (TL, TR, BR, BL)</div>
+      <canvas id="camCalCanvas" width="480" height="360" style="cursor:move;"></canvas>
+      <video id="calVideo" autoplay playsinline muted style="display:none;"></video>
+      <pre id="homographyInfo" style="margin-top:8px; height:95px;"></pre>
+    </div>
+
+    <div class="panel">
+      <div class="panel-title">2. LIVE RECTIFIED WAT SIMD128 MASK (240x360)</div>
+      <canvas id="rectCanvas" width="240" height="360" style="image-rendering:pixelated;"></canvas>
+      <pre id="maskStats" style="margin-top:8px; height:95px;"></pre>
+    </div>
+  </div>
+
+  <!-- Exact 1:1 millimeter printable calibration sheet for physical Line-us steel plate -->
+  <div class="panel" style="margin-top:14px;">
+    <div class="panel-title no-print">3. PRINTABLE 1:1 60x90mm REGISTRATION TARGET (PRINT AT 100% SCALE)</div>
+    <div id="printTarget"></div>
+  </div>
+
+  <script type="module" src="/src/pages/calibration.ts"></script>
+</body>
+</html>

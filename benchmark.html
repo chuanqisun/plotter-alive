@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>04 BENCHMARK // plotter-alive</title>
+  <link rel="stylesheet" href="/src/styles/minimal.css" />
+</head>
+<body>
+  <nav id="app-nav"></nav>
+
+  <div class="bar">
+    <button id="btnRunAll">RUN FULL SUITE (CORRECTNESS + 60 FPS STRESS)</button>
+    <label>FRAMES / CASE:
+      <select id="selIters">
+        <option value="60">60</option>
+        <option value="120" selected>120</option>
+        <option value="240">240</option>
+      </select>
+    </label>
+    <span id="benchStatus" class="muted">Ready.</span>
+  </div>
+
+  <div class="grid">
+    <div class="panel" style="flex:1; min-width:460px;">
+      <div class="panel-title">WAT SIMD128 PERFORMANCE MATRIX (TARGET: 60 FPS &le; 16.67ms)</div>
+      <table>
+        <thead>
+          <tr>
+            <th>RESOLUTION</th>
+            <th>WORKLOAD</th>
+            <th>WARP</th>
+            <th>CLASSIFY</th>
+            <th>SDF+MORPH</th>
+            <th>MEAN (P95)</th>
+            <th>FPS</th>
+            <th>60 FPS</th>
+          </tr>
+        </thead>
+        <tbody id="benchRows">
+          <tr><td colspan="8" class="muted">Click RUN FULL SUITE to profile cv_hand_simd.wasm on this CPU.</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="panel" style="width:420px;">
+      <div class="panel-title">KERNEL CORRECTNESS ASSERTIONS</div>
+      <pre id="assertOut" style="height:260px;">Waiting for run...</pre>
+    </div>
+  </div>
+
+  <script type="module" src="/src/pages/benchmark.ts"></script>
+</body>
+</html>
