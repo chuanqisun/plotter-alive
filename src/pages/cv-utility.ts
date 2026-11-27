@@ -166,7 +166,7 @@ bind(rngPersist, 'valPersist', (v) => { cal.persistFrames = v; });
     let lastRes = null;
     for (let i = -5; i < iters; i++) {
       const r = engine.process(frame, CAM_W, CAM_H, Hmat, z, z, z, {
-        workload: c.wl, sepMode: 0, satThresh: 72, valThresh: 195, persistFrames: 1, useArmMask: false, denoise: true,
+        workload: c.wl, sepMode: 0, satThresh: 68, valThresh: 175, persistFrames: 1, useArmMask: false, denoise: true,
       });
       lastRes = r;
       if (i >= 0) { totals.push(r.timings.totalMs); sw += r.timings.warpMs; sc += r.timings.classifyMs; sf += r.timings.fieldsMs; }

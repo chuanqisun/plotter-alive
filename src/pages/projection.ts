@@ -5,6 +5,7 @@ import {
   distortPoint,
   loadCalibration,
   populateCameraSelect,
+  projectPoint,
   resetCalibration,
   saveCalibration,
   solveHomography,
@@ -91,13 +92,11 @@ function renderSimulatedFixedCamera(): Uint8ClampedArray {
   rawOffCtx.closePath();
   rawOffCtx.fill();
 
-  // Sample straight grid + blue test curve on paper to inspect rectification quality
+  // Exact projective mapping from normalized paper (u, v) in [0,1]^2 -> camera pixels
+  const hUv2Cam = solveHomography(cal.simQuad, [[0, 0], [1, 0], [1, 1], [0, 1]]);
   const paperToCam = (u: number, v: number): [number, number] => {
-    const tx = tl[0] + (tr[0] - tl[0]) * u;
-    const ty = tl[1] + (tr[1] - tl[1]) * u;
-    const bx = bl[0] + (br[0] - bl[0]) * u;
-    const by = bl[1] + (br[1] - bl[1]) * u;
-    return mapPt(tx + (bx - tx) * v, ty + (by - ty) * v);
+    const [cx, cy] = projectPoint(hUv2Cam, u, v);
+    return mapPt(cx, cy);
   };
 
   rawOffCtx.strokeStyle = '#ccc';

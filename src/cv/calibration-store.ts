@@ -16,7 +16,7 @@ export interface CalibrationProfile {
   intrinsics: CameraIntrinsics | null;
 }
 
-const STORAGE_KEY = 'plotter-alive:calibration:v2';
+const STORAGE_KEY = 'plotter-alive:calibration:v3';
 
 export const DEFAULT_CALIBRATION: CalibrationProfile = {
   cameraDeviceId: 'sim',
@@ -32,10 +32,10 @@ export const DEFAULT_CALIBRATION: CalibrationProfile = {
     [360, 342],
     [120, 342],
   ],
-  satThresh: 72,
-  valThresh: 195,
-  persistFrames: 2,
-  trajDilationMm: 1.6,
+  satThresh: 68,
+  valThresh: 175,
+  persistFrames: 3,
+  trajDilationMm: 1.8,
   endpointUrl: 'ws://localhost:1338',
   useIntrinsics: false,
   intrinsics: null,

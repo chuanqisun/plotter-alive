@@ -30,6 +30,7 @@
   (func (export "ptr_arm_mask")      (result i32) (i32.const 0x2F0000))
   (func (export "ptr_hardened_mask") (result i32) (i32.const 0x350000))
   (func (export "ptr_obstacle_grid") (result i32) (i32.const 0x410000))
+  (func (export "ptr_dist_u16")      (result i32) (i32.const 0x590000))
   (func (export "ptr_norm_x")        (result i32) (i32.const 0x640000))
   (func (export "ptr_norm_y")        (result i32) (i32.const 0x7A0000))
   (func (export "ptr_vis_rgba")      (result i32) (i32.const 0x900000))
@@ -452,9 +453,10 @@
     (local $dil_r i32) (local $y0 i32) (local $y1 i32) (local $x0 i32) (local $x1 i32)
     (local $yy i32) (local $xx i32) (local $r i32) (local $wi i32) (local $area_mm2 f32)
     (local $dp i32) (local $prev_row i32) (local $next_row i32)
-    (local $d i32) (local $cand i32)
-    (local $v0 v128) (local $v1 v128) (local $v2 v128) (local $v3 v128)
+    (local $d i32) (local $cand i32) (local $xb i32) (local $w2m2 i32)
+    (local $v0 v128) (local $v1 v128) (local $v2 v128) (local $v3 v128) (local $v4 v128) (local $v5 v128)
     (local $vgx v128) (local $vgy v128) (local $vlen v128) (local $veps v128)
+    (local $gx_f f32) (local $gy_f f32) (local $len_f f32)
     (local $c_zero v128) (local $c_one v128) (local $c_two v128) (local $c_three v128)
     (local $c_inf16 v128) (local $c_3 v128) (local $c_4 v128)
     (local $vbase i32) (local $g i32) (local $sh i32) (local $arm_v i32)
@@ -502,9 +504,16 @@
       )
     )
 
-    ;; 3. Workload 2 (Refraction & Gravity Wells): separable SIMD erosion + stack CC
+    ;; 3. Workload 2 (Refraction & Gravity Wells): close thin plotter cuts + separable SIMD erosion + stack CC
     (if (i32.eq (local.get $workload) (i32.const 2))
       (then
+        ;; Morphological closing (2x dilate + 2x erode) on TMP_A heals thin black plotter lines
+        ;; that orbit across purple gravity wells so wells never split or vanish.
+        (call $dilate_3x3_simd (i32.const 0x470000) (i32.const 0x4D0000) (i32.const 0x530000) (local.get $w) (local.get $h))
+        (call $dilate_3x3_simd (i32.const 0x4D0000) (i32.const 0x470000) (i32.const 0x530000) (local.get $w) (local.get $h))
+        (call $erode_3x3_simd  (i32.const 0x470000) (i32.const 0x4D0000) (i32.const 0x530000) (local.get $w) (local.get $h))
+        (call $erode_3x3_simd  (i32.const 0x4D0000) (i32.const 0x470000) (i32.const 0x530000) (local.get $w) (local.get $h))
+
         (local.set $passes (i32.trunc_f32_s (f32.nearest (f32.mul (f32.const 1.5) (local.get $px_per_mm)))))
         (if (i32.lt_s (local.get $passes) (i32.const 2)) (then (local.set $passes (i32.const 2))))
         (if (i32.gt_s (local.get $passes) (i32.const 6)) (then (local.set $passes (i32.const 6))))
@@ -668,15 +677,24 @@
     )
 
     ;; 5. Hybrid SIMD128 + Horizontal Sweep 3-4 Chamfer Distance Transform (u16!)
-    ;;    Forward pass: vectorize vertical/diagonal min across 8 u16s per row with i16x8.min_u,
+    ;;    Forward pass: x=0 border + SIMD128 vertical/diagonal min + right scalar tail,
     ;;    then tight register-carried horizontal sweep (left-to-right)!
     (local.set $c_3 (i16x8.splat (i32.const 3)))
     (local.set $c_4 (i16x8.splat (i32.const 4)))
+    (local.set $w2m2 (i32.sub (local.get $w2) (i32.const 2)))
 
     (local.set $y (i32.const 1))
     (loop $fwd_y
       (local.set $dp (i32.add (i32.const 0x590000) (i32.mul (local.get $y) (local.get $w2))))
       (local.set $prev_row (i32.sub (local.get $dp) (local.get $w2)))
+
+      ;; x = 0 vertical + right-diagonal from prev_row
+      (local.set $d (i32.load16_u (local.get $dp)))
+      (local.set $cand (i32.add (i32.load16_u (local.get $prev_row)) (i32.const 3)))
+      (local.set $d (select (local.get $cand) (local.get $d) (i32.lt_u (local.get $cand) (local.get $d))))
+      (local.set $cand (i32.add (i32.load16_u (i32.add (local.get $prev_row) (i32.const 2))) (i32.const 4)))
+      (local.set $d (select (local.get $cand) (local.get $d) (i32.lt_u (local.get $cand) (local.get $d))))
+      (i32.store16 (local.get $dp) (local.get $d))
 
       ;; 5a. SIMD128 vertical + diagonal min (8 u16 pixels per iteration!)
       (local.set $x (i32.const 2)) ;; byte offset for x=1
@@ -691,6 +709,29 @@
         (local.set $x (i32.add (local.get $x) (i32.const 16)))
         (br_if $fwd_simd (i32.lt_u (i32.add (local.get $x) (i32.const 16)) (local.get $w2)))
       )
+      ;; Right scalar tail for x in [x .. w2m2 - 2]
+      (block $fwd_tdone
+        (loop $fwd_tail
+          (br_if $fwd_tdone (i32.ge_u (local.get $x) (local.get $w2m2)))
+          (local.set $d (i32.load16_u (i32.add (local.get $dp) (local.get $x))))
+          (local.set $cand (i32.add (i32.load16_u (i32.add (local.get $prev_row) (local.get $x))) (i32.const 3)))
+          (local.set $d (select (local.get $cand) (local.get $d) (i32.lt_u (local.get $cand) (local.get $d))))
+          (local.set $cand (i32.add (i32.load16_u (i32.add (local.get $prev_row) (i32.sub (local.get $x) (i32.const 2)))) (i32.const 4)))
+          (local.set $d (select (local.get $cand) (local.get $d) (i32.lt_u (local.get $cand) (local.get $d))))
+          (local.set $cand (i32.add (i32.load16_u (i32.add (local.get $prev_row) (i32.add (local.get $x) (i32.const 2)))) (i32.const 4)))
+          (local.set $d (select (local.get $cand) (local.get $d) (i32.lt_u (local.get $cand) (local.get $d))))
+          (i32.store16 (i32.add (local.get $dp) (local.get $x)) (local.get $d))
+          (local.set $x (i32.add (local.get $x) (i32.const 2)))
+          (br $fwd_tail)
+        )
+      )
+      ;; Rightmost column x = w-1 (byte w2m2)
+      (local.set $d (i32.load16_u (i32.add (local.get $dp) (local.get $w2m2))))
+      (local.set $cand (i32.add (i32.load16_u (i32.add (local.get $prev_row) (local.get $w2m2))) (i32.const 3)))
+      (local.set $d (select (local.get $cand) (local.get $d) (i32.lt_u (local.get $cand) (local.get $d))))
+      (local.set $cand (i32.add (i32.load16_u (i32.add (local.get $prev_row) (i32.sub (local.get $w2m2) (i32.const 2)))) (i32.const 4)))
+      (local.set $d (select (local.get $cand) (local.get $d) (i32.lt_u (local.get $cand) (local.get $d))))
+      (i32.store16 (i32.add (local.get $dp) (local.get $w2m2)) (local.get $d))
 
       ;; 5b. Fast left-to-right register-carried horizontal pass: d[x] = min(d[x], d[x-1] + 3)
       (local.set $d (i32.load16_u (local.get $dp)))
@@ -708,11 +749,19 @@
       (br_if $fwd_y (i32.lt_u (local.get $y) (local.get $h)))
     )
 
-    ;; Backward pass: SIMD128 vertical/diagonal min + right-to-left horizontal sweep
+    ;; Backward pass: x=0 border + SIMD128 vertical/diagonal min + right scalar tail + right-to-left horizontal sweep
     (local.set $y (i32.sub (local.get $h) (i32.const 2)))
     (loop $bwd_y
       (local.set $dp (i32.add (i32.const 0x590000) (i32.mul (local.get $y) (local.get $w2))))
       (local.set $next_row (i32.add (local.get $dp) (local.get $w2)))
+
+      ;; x = 0 vertical + right-diagonal from next_row
+      (local.set $d (i32.load16_u (local.get $dp)))
+      (local.set $cand (i32.add (i32.load16_u (local.get $next_row)) (i32.const 3)))
+      (local.set $d (select (local.get $cand) (local.get $d) (i32.lt_u (local.get $cand) (local.get $d))))
+      (local.set $cand (i32.add (i32.load16_u (i32.add (local.get $next_row) (i32.const 2))) (i32.const 4)))
+      (local.set $d (select (local.get $cand) (local.get $d) (i32.lt_u (local.get $cand) (local.get $d))))
+      (i32.store16 (local.get $dp) (local.get $d))
 
       (local.set $x (i32.const 2))
       (loop $bwd_simd
@@ -726,8 +775,30 @@
         (local.set $x (i32.add (local.get $x) (i32.const 16)))
         (br_if $bwd_simd (i32.lt_u (i32.add (local.get $x) (i32.const 16)) (local.get $w2)))
       )
+      (block $bwd_tdone
+        (loop $bwd_tail
+          (br_if $bwd_tdone (i32.ge_u (local.get $x) (local.get $w2m2)))
+          (local.set $d (i32.load16_u (i32.add (local.get $dp) (local.get $x))))
+          (local.set $cand (i32.add (i32.load16_u (i32.add (local.get $next_row) (local.get $x))) (i32.const 3)))
+          (local.set $d (select (local.get $cand) (local.get $d) (i32.lt_u (local.get $cand) (local.get $d))))
+          (local.set $cand (i32.add (i32.load16_u (i32.add (local.get $next_row) (i32.sub (local.get $x) (i32.const 2)))) (i32.const 4)))
+          (local.set $d (select (local.get $cand) (local.get $d) (i32.lt_u (local.get $cand) (local.get $d))))
+          (local.set $cand (i32.add (i32.load16_u (i32.add (local.get $next_row) (i32.add (local.get $x) (i32.const 2)))) (i32.const 4)))
+          (local.set $d (select (local.get $cand) (local.get $d) (i32.lt_u (local.get $cand) (local.get $d))))
+          (i32.store16 (i32.add (local.get $dp) (local.get $x)) (local.get $d))
+          (local.set $x (i32.add (local.get $x) (i32.const 2)))
+          (br $bwd_tail)
+        )
+      )
+      ;; Rightmost column x = w-1 (byte w2m2)
+      (local.set $d (i32.load16_u (i32.add (local.get $dp) (local.get $w2m2))))
+      (local.set $cand (i32.add (i32.load16_u (i32.add (local.get $next_row) (local.get $w2m2))) (i32.const 3)))
+      (local.set $d (select (local.get $cand) (local.get $d) (i32.lt_u (local.get $cand) (local.get $d))))
+      (local.set $cand (i32.add (i32.load16_u (i32.add (local.get $next_row) (i32.sub (local.get $w2m2) (i32.const 2)))) (i32.const 4)))
+      (local.set $d (select (local.get $cand) (local.get $d) (i32.lt_u (local.get $cand) (local.get $d))))
+      (i32.store16 (i32.add (local.get $dp) (local.get $w2m2)) (local.get $d))
 
-      (local.set $x (i32.sub (local.get $w2) (i32.const 2)))
+      (local.set $x (local.get $w2m2))
       (local.set $d (i32.load16_u (i32.add (local.get $dp) (local.get $x))))
       (local.set $x (i32.sub (local.get $x) (i32.const 2)))
       (loop $bwd_h
@@ -743,21 +814,45 @@
       (br_if $bwd_y (i32.ge_s (local.get $y) (i32.const 0)))
     )
 
-    ;; 6. SIMD128 f32x4 Normal Field (8 pixels per iteration from u16 Chamfer field!)
+    ;; 6. SIMD128 f32x4 3x3 Sobel Normal Field (8 pixels per iter + full right-edge scalar tail!)
+    ;;    Smooths Chamfer staircase quantization for accurate curved/diagonal reflection normals.
     (local.set $veps (f32x4.splat (f32.const 1e-6)))
     (local.set $y (i32.const 1))
     (loop $ny_loop
       (local.set $r (i32.mul (local.get $y) (local.get $w)))
       (local.set $dp (i32.add (i32.const 0x590000) (i32.shl (local.get $r) (i32.const 1))))
+      (local.set $prev_row (i32.sub (local.get $dp) (local.get $w2)))
+      (local.set $next_row (i32.add (local.get $dp) (local.get $w2)))
       (local.set $x (i32.const 1))
       (loop $nx_loop
-        ;; Load 8 u16 neighbors and compute signed i16x8 differences
-        (local.set $v0 (i16x8.sub
-          (v128.load (i32.add (local.get $dp) (i32.shl (i32.add (local.get $x) (i32.const 1)) (i32.const 1))))
-          (v128.load (i32.add (local.get $dp) (i32.shl (i32.sub (local.get $x) (i32.const 1)) (i32.const 1))))))
-        (local.set $v1 (i16x8.sub
-          (v128.load (i32.add (i32.add (local.get $dp) (local.get $w2)) (i32.shl (local.get $x) (i32.const 1))))
-          (v128.load (i32.add (i32.sub (local.get $dp) (local.get $w2)) (i32.shl (local.get $x) (i32.const 1))))))
+        (local.set $xb (i32.shl (local.get $x) (i32.const 1)))
+        ;; Load 6 outer-column neighbors (top/mid/bot at x-1 and x+1)
+        (local.set $v2 (v128.load (i32.add (local.get $prev_row) (i32.sub (local.get $xb) (i32.const 2))))) ;; TL
+        (local.set $v3 (v128.load (i32.add (local.get $prev_row) (i32.add (local.get $xb) (i32.const 2))))) ;; TR
+        (local.set $v4 (v128.load (i32.add (local.get $next_row) (i32.sub (local.get $xb) (i32.const 2))))) ;; BL
+        (local.set $v5 (v128.load (i32.add (local.get $next_row) (i32.add (local.get $xb) (i32.const 2))))) ;; BR
+
+        ;; gx = (TR - TL) + 2*(MR - ML) + (BR - BL)   (all diffs in [-8, 8], sum in [-32, 32], zero i16 overflow)
+        (local.set $v0
+          (i16x8.add
+            (i16x8.add (i16x8.sub (local.get $v3) (local.get $v2))
+                       (i16x8.sub (local.get $v5) (local.get $v4)))
+            (i16x8.shl
+              (i16x8.sub
+                (v128.load (i32.add (local.get $dp) (i32.add (local.get $xb) (i32.const 2))))
+                (v128.load (i32.add (local.get $dp) (i32.sub (local.get $xb) (i32.const 2)))))
+              (i32.const 1))))
+
+        ;; gy = (BL - TL) + 2*(BM - TM) + (BR - TR)
+        (local.set $v1
+          (i16x8.add
+            (i16x8.add (i16x8.sub (local.get $v4) (local.get $v2))
+                       (i16x8.sub (local.get $v5) (local.get $v3)))
+            (i16x8.shl
+              (i16x8.sub
+                (v128.load (i32.add (local.get $next_row) (local.get $xb)))
+                (v128.load (i32.add (local.get $prev_row) (local.get $xb))))
+              (i32.const 1))))
 
         ;; Low 4 pixels -> f32x4 normalize -> store NORM_X, NORM_Y
         (local.set $vgx (f32x4.convert_i32x4_s (i32x4.extend_low_i16x8_s (local.get $v0))))
@@ -779,7 +874,48 @@
         (v128.store offset=0x7A0010 (local.get $vbase) (f32x4.div (local.get $vgy) (local.get $vlen)))
 
         (local.set $x (i32.add (local.get $x) (i32.const 8)))
-        (br_if $nx_loop (i32.lt_u (i32.add (local.get $x) (i32.const 8)) (local.get $wm1)))
+        (br_if $nx_loop (i32.le_u (i32.add (local.get $x) (i32.const 8)) (local.get $wm1)))
+      )
+
+      ;; Right-edge scalar tail for remaining interior columns x < wm1
+      (block $nx_tdone
+        (loop $nx_tail
+          (br_if $nx_tdone (i32.ge_u (local.get $x) (local.get $wm1)))
+          (local.set $xb (i32.shl (local.get $x) (i32.const 1)))
+          (local.set $gx_f
+            (f32.convert_i32_s
+              (i32.add
+                (i32.add
+                  (i32.sub (i32.load16_u (i32.add (local.get $prev_row) (i32.add (local.get $xb) (i32.const 2))))
+                           (i32.load16_u (i32.add (local.get $prev_row) (i32.sub (local.get $xb) (i32.const 2)))))
+                  (i32.sub (i32.load16_u (i32.add (local.get $next_row) (i32.add (local.get $xb) (i32.const 2))))
+                           (i32.load16_u (i32.add (local.get $next_row) (i32.sub (local.get $xb) (i32.const 2))))))
+                (i32.shl
+                  (i32.sub (i32.load16_u (i32.add (local.get $dp) (i32.add (local.get $xb) (i32.const 2))))
+                           (i32.load16_u (i32.add (local.get $dp) (i32.sub (local.get $xb) (i32.const 2)))))
+                  (i32.const 1)))))
+          (local.set $gy_f
+            (f32.convert_i32_s
+              (i32.add
+                (i32.add
+                  (i32.sub (i32.load16_u (i32.add (local.get $next_row) (i32.sub (local.get $xb) (i32.const 2))))
+                           (i32.load16_u (i32.add (local.get $prev_row) (i32.sub (local.get $xb) (i32.const 2)))))
+                  (i32.sub (i32.load16_u (i32.add (local.get $next_row) (i32.add (local.get $xb) (i32.const 2))))
+                           (i32.load16_u (i32.add (local.get $prev_row) (i32.add (local.get $xb) (i32.const 2))))))
+                (i32.shl
+                  (i32.sub (i32.load16_u (i32.add (local.get $next_row) (local.get $xb)))
+                           (i32.load16_u (i32.add (local.get $prev_row) (local.get $xb))))
+                  (i32.const 1)))))
+          (local.set $len_f
+            (f32.sqrt (f32.add (f32.add (f32.mul (local.get $gx_f) (local.get $gx_f))
+                                        (f32.mul (local.get $gy_f) (local.get $gy_f)))
+                               (f32.const 1e-6))))
+          (local.set $vbase (i32.shl (i32.add (local.get $r) (local.get $x)) (i32.const 2)))
+          (f32.store offset=0x640000 (local.get $vbase) (f32.div (local.get $gx_f) (local.get $len_f)))
+          (f32.store offset=0x7A0000 (local.get $vbase) (f32.div (local.get $gy_f) (local.get $len_f)))
+          (local.set $x (i32.add (local.get $x) (i32.const 1)))
+          (br $nx_tail)
+        )
       )
       (local.set $y (i32.add (local.get $y) (i32.const 1)))
       (br_if $ny_loop (i32.lt_u (local.get $y) (local.get $hm1)))

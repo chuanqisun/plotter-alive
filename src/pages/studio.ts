@@ -4,6 +4,7 @@ import {
   getActiveIntrinsics,
   loadCalibration,
   populateCameraSelect,
+  projectPoint,
   saveCalibration,
   solveHomography,
   type CVResult,
@@ -81,9 +82,16 @@ const plotC = document.createElement('canvas');
 plotC.width = GT_W; plotC.height = GT_H;
 const pctx = plotC.getContext('2d')!;
 
+const paperCompC = document.createElement('canvas');
+paperCompC.width = GT_W; paperCompC.height = GT_H;
+const paperCompCtx = paperCompC.getContext('2d', { willReadFrequently: true })!;
+let paperCompData: Uint8ClampedArray = new Uint8ClampedArray(GT_W * GT_H * 4);
+let paperDirty = true;
+
 const rawCamC = document.createElement('canvas');
 rawCamC.width = CAM_W; rawCamC.height = CAM_H;
 const rawCamCtx = rawCamC.getContext('2d', { willReadFrequently: true })!;
+const rawCamImg = rawCamCtx.createImageData(CAM_W, CAM_H);
 
 const trajMaskC = document.createElement('canvas');
 const trajMaskCtx = trajMaskC.getContext('2d', { willReadFrequently: true })!;
@@ -97,11 +105,77 @@ const camQueue = new CameraDelayQueue();
 const hwTwin = new LineUsHardwareTwin();
 let wsClient: WebSocketLineUsTransport | null = null;
 
+interface ArmPoseSample {
+  t: number;
+  elbowX: number;
+  elbowY: number;
+  physX: number;
+  physY: number;
+}
+const armHistory: ArmPoseSample[] = [];
+
 let cvW = 240;
 let cvH = 360;
 let activeQuad: QuadPoints = cal.simQuad;
 let hDst2Src: HomographyMatrix = solveHomography(activeQuad, [[0, 0], [cvW, 0], [cvW, cvH], [0, cvH]]);
+let hPaperMm2Cam: HomographyMatrix = solveHomography(activeQuad, [[0, 0], [PAPER_W_MM, 0], [PAPER_W_MM, PAPER_H_MM], [0, PAPER_H_MM]]);
+const simCamLut = new Int32Array(CAM_W * CAM_H);
+const simVignette = new Float32Array(CAM_W * CAM_H);
 let latestCV: CVResult | null = null;
+
+for (let cy = 0; cy < CAM_H; cy++) {
+  for (let cx = 0; cx < CAM_W; cx++) {
+    const r = Math.min(1, Math.hypot(cx - 210, cy - 140) / 300);
+    // Gentle realistic 12% corner illumination falloff (keeps white paper well above valThresh)
+    simVignette[cy * CAM_W + cx] = 1.0 - 0.12 * r * r;
+  }
+}
+
+function rebuildSimCamLut(): void {
+  const hCam2Gt = solveHomography([[0, 0], [GT_W, 0], [GT_W, GT_H], [0, GT_H]], activeQuad);
+  hPaperMm2Cam = solveHomography(activeQuad, [[0, 0], [PAPER_W_MM, 0], [PAPER_W_MM, PAPER_H_MM], [0, PAPER_H_MM]]);
+  for (let cy = 0; cy < CAM_H; cy++) {
+    const row = cy * CAM_W;
+    for (let cx = 0; cx < CAM_W; cx++) {
+      const [gx, gy] = projectPoint(hCam2Gt, cx, cy);
+      if (gx >= 0 && gx < GT_W && gy >= 0 && gy < GT_H) {
+        simCamLut[row + cx] = ((gy | 0) * GT_W + (gx | 0)) << 2;
+      } else {
+        simCamLut[row + cx] = -1;
+      }
+    }
+  }
+}
+
+function recordArmPose(nowMs: number): void {
+  armHistory.push({
+    t: nowMs,
+    elbowX: hwTwin.elbowX,
+    elbowY: hwTwin.elbowY,
+    physX: hwTwin.physX,
+    physY: hwTwin.physY,
+  });
+  if (armHistory.length > 48) armHistory.shift();
+}
+
+function findArmPosesAround(targetMs: number): ArmPoseSample[] {
+  if (armHistory.length === 0) {
+    return [{ t: targetMs, elbowX: hwTwin.elbowX, elbowY: hwTwin.elbowY, physX: hwTwin.physX, physY: hwTwin.physY }];
+  }
+  let bestIdx = armHistory.length - 1;
+  let bestDiff = Infinity;
+  for (let i = armHistory.length - 1; i >= 0; i--) {
+    const diff = Math.abs(armHistory[i].t - targetMs);
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      bestIdx = i;
+    }
+  }
+  const poses: ArmPoseSample[] = [armHistory[bestIdx]];
+  if (bestIdx > 0) poses.push(armHistory[bestIdx - 1]);
+  if (bestIdx + 1 < armHistory.length) poses.push(armHistory[bestIdx + 1]);
+  return poses;
+}
 
 let isRunning = false;
 let isPlacing = false;
@@ -148,76 +222,58 @@ function configureResolution(): void {
   hardMaskC.width = w; hardMaskC.height = h;
   activeQuad = selCamera.value === 'sim' ? cal.simQuad : cal.webcamQuad;
   hDst2Src = solveHomography(activeQuad, [[0, 0], [w, 0], [w, h], [0, h]]);
+  rebuildSimCamLut();
   if (cvEngine.ready) cvEngine.configure(w, h);
   latestCV = null;
 }
 
+function refreshCompositePaper(): void {
+  if (!paperDirty) return;
+  paperCompCtx.fillStyle = '#f8f8f6';
+  paperCompCtx.fillRect(0, 0, GT_W, GT_H);
+  paperCompCtx.drawImage(humanC, 0, 0);
+  paperCompCtx.drawImage(plotC, 0, 0);
+  paperCompData = paperCompCtx.getImageData(0, 0, GT_W, GT_H).data;
+  paperDirty = false;
+}
+
 function renderSyntheticCamera(nowMs: number): Uint8ClampedArray {
-  rawCamCtx.fillStyle = '#333';
-  rawCamCtx.fillRect(0, 0, CAM_W, CAM_H);
+  refreshCompositePaper();
+  const dst = rawCamImg.data;
+  const src = paperCompData;
+  let seed = (nowMs | 0) ^ 0x9e3779b9;
 
-  const [tl, tr, br, bl] = activeQuad;
-  const strips = 16;
-  for (let i = 0; i < strips; i++) {
-    const t0 = i / strips;
-    const t1 = (i + 1) / strips;
-    const x0t = tl[0] + (tr[0] - tl[0]) * t0;
-    const y0t = tl[1] + (tr[1] - tl[1]) * t0;
-    const x1t = tl[0] + (tr[0] - tl[0]) * t1;
-    const y1t = tl[1] + (tr[1] - tl[1]) * t1;
-    const x0b = bl[0] + (br[0] - bl[0]) * t0;
-    const y0b = bl[1] + (br[1] - bl[1]) * t0;
-    const x1b = bl[0] + (br[0] - bl[0]) * t1;
-    const y1b = bl[1] + (br[1] - bl[1]) * t1;
-
-    rawCamCtx.fillStyle = '#f8f8f6';
-    rawCamCtx.beginPath();
-    rawCamCtx.moveTo(x0t, y0t); rawCamCtx.lineTo(x1t, y1t);
-    rawCamCtx.lineTo(x1b, y1b); rawCamCtx.lineTo(x0b, y0b);
-    rawCamCtx.closePath();
-    rawCamCtx.fill();
-
-    rawCamCtx.save();
-    rawCamCtx.beginPath();
-    rawCamCtx.moveTo(x0t, y0t); rawCamCtx.lineTo(x1t + 0.8, y1t);
-    rawCamCtx.lineTo(x1b + 0.8, y1b); rawCamCtx.lineTo(x0b, y0b);
-    rawCamCtx.closePath();
-    rawCamCtx.clip();
-
-    const sx = t0 * GT_W;
-    const sw = (t1 - t0) * GT_W;
-    const a = (x1t - x0t) / sw;
-    const b = (y1t - y0t) / sw;
-    const c = (x0b - x0t) / GT_H;
-    const d = (y0b - y0t) / GT_H;
-    const e = x0t - a * sx;
-    const f = y0t - b * sx;
-    rawCamCtx.setTransform(a, b, c, d, e, f);
-    rawCamCtx.drawImage(humanC, 0, 0);
-    rawCamCtx.drawImage(plotC, 0, 0);
-    rawCamCtx.restore();
+  for (let i = 0, p = 0; i < CAM_W * CAM_H; i++, p += 4) {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    const n = (((seed >>> 24) & 31) - 16) * 0.35;
+    const off = simCamLut[i];
+    const vig = simVignette[i];
+    if (off >= 0) {
+      dst[p] = Math.max(0, Math.min(255, src[off] * vig + n));
+      dst[p + 1] = Math.max(0, Math.min(255, src[off + 1] * vig + n));
+      dst[p + 2] = Math.max(0, Math.min(255, src[off + 2] * vig + n));
+      dst[p + 3] = 255;
+    } else {
+      const bg = Math.max(0, Math.min(255, 51 * vig + n));
+      dst[p] = bg;
+      dst[p + 1] = bg;
+      dst[p + 2] = bg;
+      dst[p + 3] = 255;
+    }
   }
+  rawCamCtx.putImageData(rawCamImg, 0, 0);
 
-  const paperToCam = (px: number, py: number): [number, number] => {
-    const u = px / PAPER_W_MM;
-    const v = py / PAPER_H_MM;
-    const tx = tl[0] + (tr[0] - tl[0]) * u;
-    const ty = tl[1] + (tr[1] - tl[1]) * u;
-    const bx = bl[0] + (br[0] - bl[0]) * u;
-    const by = bl[1] + (br[1] - bl[1]) * u;
-    return [tx + (bx - tx) * v, ty + (by - ty) * v];
-  };
-
+  // Project the robotic arm via EXACT projective homography matching solveHomography
   const pBase = machineToPaper(0, 0);
   const pElb = machineToPaper(hwTwin.elbowX, hwTwin.elbowY);
   const pPen = machineToPaper(hwTwin.physX, hwTwin.physY);
-  const cBase = paperToCam(pBase.x, pBase.y);
-  const cElb = paperToCam(pElb.x, pElb.y);
-  const cPen = paperToCam(pPen.x, pPen.y);
+  const cBase = projectPoint(hPaperMm2Cam, pBase.x, pBase.y);
+  const cElb = projectPoint(hPaperMm2Cam, pElb.x, pElb.y);
+  const cPen = projectPoint(hPaperMm2Cam, pPen.x, pPen.y);
 
   rawCamCtx.save();
   rawCamCtx.strokeStyle = 'rgba(20,20,20,0.92)';
-  rawCamCtx.lineWidth = 12;
+  rawCamCtx.lineWidth = 10;
   rawCamCtx.lineCap = 'round';
   rawCamCtx.beginPath();
   rawCamCtx.moveTo(cBase[0], cBase[1]);
@@ -225,7 +281,7 @@ function renderSyntheticCamera(nowMs: number): Uint8ClampedArray {
   rawCamCtx.lineTo(cPen[0], cPen[1]);
   rawCamCtx.stroke();
   rawCamCtx.fillStyle = '#000';
-  rawCamCtx.beginPath(); rawCamCtx.arc(cPen[0], cPen[1], 7, 0, Math.PI * 2); rawCamCtx.fill();
+  rawCamCtx.beginPath(); rawCamCtx.arc(cPen[0], cPen[1], 6, 0, Math.PI * 2); rawCamCtx.fill();
   rawCamCtx.restore();
 
   if ((document.getElementById('chkHand') as HTMLInputElement).checked) {
@@ -235,23 +291,7 @@ function renderSyntheticCamera(nowMs: number): Uint8ClampedArray {
     rawCamCtx.beginPath(); rawCamCtx.ellipse(hx, hy, 42, 20, 0.35, 0, Math.PI * 2); rawCamCtx.fill();
   }
 
-  const grad = rawCamCtx.createRadialGradient(210, 140, 40, 240, 180, 280);
-  grad.addColorStop(0, 'rgba(255,255,255,0)');
-  grad.addColorStop(1, 'rgba(0,0,0,0.2)');
-  rawCamCtx.fillStyle = grad;
-  rawCamCtx.fillRect(0, 0, CAM_W, CAM_H);
-
-  const img = rawCamCtx.getImageData(0, 0, CAM_W, CAM_H);
-  const d = img.data;
-  let seed = (nowMs | 0) ^ 0x9e3779b9;
-  for (let i = 0; i < d.length; i += 4) {
-    seed = (seed * 1664525 + 1013904223) >>> 0;
-    const n = (((seed >>> 24) & 31) - 16) * 0.45;
-    d[i] = Math.max(0, Math.min(255, d[i] + n));
-    d[i + 1] = Math.max(0, Math.min(255, d[i + 1] + n));
-    d[i + 2] = Math.max(0, Math.min(255, d[i + 2] + n));
-  }
-  rawCamCtx.putImageData(img, 0, 0);
+  const finalFrame = new Uint8ClampedArray(rawCamCtx.getImageData(0, 0, CAM_W, CAM_H).data);
 
   cctx.drawImage(rawCamC, 0, 0, camCanvas.width, camCanvas.height);
   const sx = camCanvas.width / CAM_W;
@@ -264,7 +304,7 @@ function renderSyntheticCamera(nowMs: number): Uint8ClampedArray {
   cctx.closePath();
   cctx.stroke();
 
-  return new Uint8ClampedArray(d);
+  return finalFrame;
 }
 
 function captureWebcamFrame(): Uint8ClampedArray | null {
@@ -283,7 +323,7 @@ function captureWebcamFrame(): Uint8ClampedArray | null {
   return new Uint8ClampedArray(rawCamCtx.getImageData(0, 0, CAM_W, CAM_H).data);
 }
 
-function buildMasks(): { trajU8: Uint8Array; armU8: Uint8Array; hardU8: Uint8Array } {
+function buildMasks(frameCapturedAtMs: number): { trajU8: Uint8Array; armU8: Uint8Array; hardU8: Uint8Array } {
   const pxPerMm = cvW / PAPER_W_MM;
   const wl = Number(selWorkload.value) as WorkloadId;
   const hardenAge = Number((document.getElementById('rngHarden') as HTMLInputElement).value);
@@ -291,8 +331,9 @@ function buildMasks(): { trajU8: Uint8Array; armU8: Uint8Array; hardU8: Uint8Arr
   trajMaskCtx.fillStyle = '#000';
   trajMaskCtx.fillRect(0, 0, cvW, cvH);
   trajMaskCtx.strokeStyle = '#fff';
-  trajMaskCtx.lineWidth = Math.max(2, cal.trajDilationMm * 2 * pxPerMm);
+  trajMaskCtx.lineWidth = Math.max(3, cal.trajDilationMm * 2 * pxPerMm);
   trajMaskCtx.lineCap = 'round';
+  trajMaskCtx.lineJoin = 'round';
   trajMaskCtx.beginPath();
   for (const s of plotterSegs) {
     trajMaskCtx.moveTo(s.x1 * pxPerMm, s.y1 * pxPerMm);
@@ -319,23 +360,28 @@ function buildMasks(): { trajU8: Uint8Array; armU8: Uint8Array; hardU8: Uint8Arr
     for (let i = 0; i < cvW * cvH; i++) hardU8[i] = hd[i * 4];
   }
 
+  // Sweep arm mask over the capture-time pose envelope so UVC camera delay & motion blur never leak arm pixels
   armMaskCtx.fillStyle = '#000';
   armMaskCtx.fillRect(0, 0, cvW, cvH);
   const pBase = machineToPaper(0, 0);
-  const pElb = machineToPaper(hwTwin.elbowX, hwTwin.elbowY);
-  const pPen = machineToPaper(hwTwin.physX, hwTwin.physY);
+  const poses = findArmPosesAround(frameCapturedAtMs);
   armMaskCtx.strokeStyle = '#fff';
-  armMaskCtx.lineWidth = Math.max(4, 6.5 * pxPerMm);
-  armMaskCtx.lineCap = 'round';
-  armMaskCtx.beginPath();
-  armMaskCtx.moveTo(pBase.x * pxPerMm, pBase.y * pxPerMm);
-  armMaskCtx.lineTo(pElb.x * pxPerMm, pElb.y * pxPerMm);
-  armMaskCtx.lineTo(pPen.x * pxPerMm, pPen.y * pxPerMm);
-  armMaskCtx.stroke();
   armMaskCtx.fillStyle = '#fff';
-  armMaskCtx.beginPath();
-  armMaskCtx.arc(pPen.x * pxPerMm, pPen.y * pxPerMm, 4.2 * pxPerMm, 0, Math.PI * 2);
-  armMaskCtx.fill();
+  armMaskCtx.lineWidth = Math.max(5, 7.2 * pxPerMm);
+  armMaskCtx.lineCap = 'round';
+  armMaskCtx.lineJoin = 'round';
+  for (const pose of poses) {
+    const pElb = machineToPaper(pose.elbowX, pose.elbowY);
+    const pPen = machineToPaper(pose.physX, pose.physY);
+    armMaskCtx.beginPath();
+    armMaskCtx.moveTo(pBase.x * pxPerMm, pBase.y * pxPerMm);
+    armMaskCtx.lineTo(pElb.x * pxPerMm, pElb.y * pxPerMm);
+    armMaskCtx.lineTo(pPen.x * pxPerMm, pPen.y * pxPerMm);
+    armMaskCtx.stroke();
+    armMaskCtx.beginPath();
+    armMaskCtx.arc(pPen.x * pxPerMm, pPen.y * pxPerMm, 4.6 * pxPerMm, 0, Math.PI * 2);
+    armMaskCtx.fill();
+  }
 
   const td = trajMaskCtx.getImageData(0, 0, cvW, cvH).data;
   const ad = armMaskCtx.getImageData(0, 0, cvW, cvH).data;
@@ -456,6 +502,7 @@ function loadWorkloadPreset(wl: WorkloadId): void {
   gcodeLog = [];
   totalInkMm = 0;
   simTimeSec = 0;
+  armHistory.length = 0;
   hwTwin.reset();
   camQueue.reset();
   cvEngine.resetPersistence();
@@ -481,6 +528,7 @@ function loadWorkloadPreset(wl: WorkloadId): void {
     hctx.beginPath(); hctx.moveTo(10 * GT_S, 78 * GT_S); hctx.quadraticCurveTo(30 * GT_S, 85 * GT_S, 50 * GT_S, 76 * GT_S); hctx.stroke();
     plan = createPlannerState(14, 18, 0.84, 0.54);
   }
+  paperDirty = true;
 }
 
 function getPaperPt(ev: PointerEvent): { x: number; y: number } | null {
@@ -507,6 +555,7 @@ function drawHuman(p1: { x: number; y: number }, p2: { x: number; y: number }): 
   hctx.lineTo(p2.x * GT_S, p2.y * GT_S);
   hctx.stroke();
   hctx.restore();
+  paperDirty = true;
 }
 
 stageCanvas.addEventListener('pointerdown', (ev) => {
@@ -555,6 +604,9 @@ btnPlay.onclick = () => {
   totalInkMm = 0;
   simTimeSec = 0;
   plan.bounces = 0;
+  plan.escapes = 0;
+  plan.recentBounces = [];
+  paperDirty = true;
 };
 (document.getElementById('btnClearAll') as HTMLButtonElement).onclick = () => {
   hctx.clearRect(0, 0, GT_W, GT_H);
@@ -563,7 +615,10 @@ btnPlay.onclick = () => {
   totalInkMm = 0;
   simTimeSec = 0;
   plan.bounces = 0;
+  plan.escapes = 0;
+  plan.recentBounces = [];
   cvEngine.resetPersistence();
+  paperDirty = true;
 };
 (document.getElementById('btnExport') as HTMLButtonElement).onclick = () => {
   const body = ['; plotter-alive G-code export', 'G28', ...gcodeLog, 'G28'].join('\n') + '\n';
@@ -653,13 +708,14 @@ function loop(now: number): void {
   pushRing(frameTimes, dtMs);
 
   if (camQueue.shouldCapture(now, profile.camFps)) {
+    recordArmPose(now);
     const frame = selCamera.value === 'sim' ? renderSyntheticCamera(now) : captureWebcamFrame();
     if (frame) camQueue.enqueue(now, frame, profile.camDelayMs, profile.camJitterMs);
   }
 
   const ready = camQueue.popLatestReady(now);
   if (ready && cvEngine.ready) {
-    const { trajU8, armU8, hardU8 } = buildMasks();
+    const { trajU8, armU8, hardU8 } = buildMasks(ready.capturedAt);
     const activeIntr = chkIntrinsics.checked ? getActiveIntrinsics(cal) : null;
     latestCV = cvEngine.process(ready.rgba, CAM_W, CAM_H, hDst2Src, trajU8, armU8, hardU8, {
       workload: Number(selWorkload.value) as WorkloadId,
@@ -704,6 +760,7 @@ function loop(now: number): void {
       totalInkMm += Math.hypot(s.x2 - s.x1, s.y2 - s.y1);
     }
     pctx.stroke();
+    paperDirty = true;
   }
 
   renderStage();
@@ -725,7 +782,7 @@ SERVO LAG   : ${profile.realisticServos ? `~24ms (err=${hwTwin.servoErrMm.toFixe
 E2E LATENCY : ~${e2eMs.toFixed(1)} ms | SPIKES:${hwTwin.dtimSpikesTotal} RETX:${hwTwin.retransmitsTotal}
 -------------------------------------------
 G01 SENT/ACK: ${hwTwin.gcodeSent}/${hwTwin.gcodeAcked} | STALL:${(hwTwin.stallMsTotal / 1000).toFixed(2)}s
-BOUNCES/INK : ${plan.bounces} | ${totalInkMm.toFixed(1)} mm | WELLS:${latestCV?.wells.length ?? 0}`;
+BOUNCES/INK : ${plan.bounces} (ESC:${plan.escapes}) | ${totalInkMm.toFixed(1)} mm | WELLS:${latestCV?.wells.length ?? 0}`;
 
   requestAnimationFrame(loop);
 }

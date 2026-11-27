@@ -37,6 +37,8 @@ export interface CVResult {
   width: number;
   height: number;
   grid: Uint8Array;
+  /** Unsigned 3-4 Chamfer distance field (units: 3 = 1 pixel; distMm = distU16 / (3 * pxPerMm)). */
+  distU16: Uint16Array;
   normX: Float32Array;
   normY: Float32Array;
   visRgba: Uint8ClampedArray;
@@ -53,6 +55,7 @@ interface WatSimdExports {
   ptr_arm_mask(): number;
   ptr_hardened_mask(): number;
   ptr_obstacle_grid(): number;
+  ptr_dist_u16(): number;
   ptr_norm_x(): number;
   ptr_norm_y(): number;
   ptr_vis_rgba(): number;
@@ -227,6 +230,7 @@ export class WatSimdCVEngine {
     const t3 = performance.now();
 
     const grid = new Uint8Array(mem, ex.ptr_obstacle_grid(), n);
+    const distU16 = new Uint16Array(mem, ex.ptr_dist_u16(), n);
     const normX = new Float32Array(mem, ex.ptr_norm_x(), n);
     const normY = new Float32Array(mem, ex.ptr_norm_y(), n);
     const visRgba = new Uint8ClampedArray(mem, ex.ptr_vis_rgba(), n * 4);
@@ -246,6 +250,7 @@ export class WatSimdCVEngine {
       width: w,
       height: h,
       grid,
+      distU16,
       normX,
       normY,
       visRgba,
