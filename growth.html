@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>02 GROWTH // plotter-alive</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><rect width='16' height='16' fill='%23000'/><rect x='3' y='3' width='10' height='10' fill='none' stroke='%23fff' stroke-width='1.5'/><circle cx='8' cy='8' r='2' fill='%23fff'/></svg>" />
+  <link rel="stylesheet" href="/src/styles/minimal.css" />
+</head>
+<body>
+  <nav id="app-nav"></nav>
+
+  <!-- Row 1: Unified Procedural Growth Concept & 4 Algorithm Selector -->
+  <div class="bar">
+    <span class="muted">PROCEDURAL GROWTH:</span>
+    <button data-algo="silk" class="algo-btn active">1. SILK SUTURE</button>
+    <button data-algo="lichen" class="algo-btn">2. DIFFERENTIAL LICHEN</button>
+    <button data-algo="contours" class="algo-btn">3. EVOLVING CONTOURS</button>
+    <button data-algo="voronoi" class="algo-btn">4. GEODESIC VORONOI</button>
+  </div>
+
+  <!-- Row 2: Transport, Seed Story, Pen & Actions -->
+  <div class="bar">
+    <button id="btnPlay">START</button>
+    <button id="btnDropSeed" title="Drop next sequential demo crystal seed while running">+ SEED</button>
+    <button id="btnPulseWave" title="Pulse an additional organic growth wave around current seeds">+ WAVE</button>
+    <span>|</span>
+    <button id="btnHome">HOME</button>
+    <button id="btnClearPlot">CLR PLOT</button>
+    <button id="btnClearAll">CLR ALL</button>
+    <button id="btnExport">.GCODE</button>
+    <span>|</span>
+    <label>STORY:
+      <select id="selStory">
+        <option value="archipelago">ARCHIPELAGO (5)</option>
+        <option value="arcs">TWIN ARCS (3)</option>
+        <option value="fracture">FRACTURED RING (6)</option>
+        <option value="blank">BLANK (FREEHAND)</option>
+      </select>
+    </label>
+    <label>PEN:
+      <select id="selPen">
+        <option value="blue_thin">BLUE 2mm</option>
+        <option value="blue_thick">BLUE 5mm</option>
+        <option value="red_thin">RED 2mm</option>
+        <option value="black_thin">BLACK 2mm</option>
+        <option value="eraser">ERASER</option>
+      </select>
+    </label>
+    <span>|</span>
+    <label>ROBOT:
+      <select id="selTarget">
+        <option value="twin">IN-BROWSER TWIN</option>
+        <option value="ws">WEBSOCKET (EMU / LINE-US)</option>
+      </select>
+    </label>
+    <span id="wrapWs" style="display:none;">
+      <input id="inpWsUrl" type="text" value="ws://localhost:1338" style="width:160px;" />
+      <button id="btnWsConnect">CONNECT</button>
+      <span id="wsState">[DISCONNECTED]</span>
+    </span>
+    <label>NET:
+      <select id="selProfile">
+        <option value="dedicated">DEDICATED AP (4ms)</option>
+        <option value="shared">SHARED + DTIM (14ms)</option>
+        <option value="ideal">IDEAL 0ms</option>
+      </select>
+    </label>
+    <label>CAM:
+      <select id="selCamera"></select>
+    </label>
+    <button id="btnRefreshCams" title="Scan webcams">SCAN</button>
+    <label><input id="chkIntrinsics" type="checkbox" />INTR</label>
+    <label>RES:
+      <select id="selRes">
+        <option value="120x180">120x180</option>
+        <option value="240x360" selected>240x360</option>
+        <option value="480x720">480x720</option>
+      </select>
+    </label>
+    <label>SEP:
+      <select id="selSep">
+        <option value="0">HYBRID</option>
+        <option value="1">CHROMA</option>
+        <option value="2">TRAJ-MASK</option>
+      </select>
+    </label>
+    <label>SPEED:<input id="rngSpeed" type="range" min="25" max="180" step="5" value="80" style="width:56px;" /><span id="valSpeed">80</span></label>
+    <label><input id="chkArmMask" type="checkbox" checked />ARM-MASK</label>
+  </div>
+
+  <!-- Main Workspace -->
+  <div class="grid">
+    <div class="panel">
+      <div class="panel-title">PHYSICAL DESK // DRAW CRYSTAL SEEDS LIVE OR CLICK [+ SEED] WHILE GROWING</div>
+      <canvas id="stageCanvas" width="480" height="432" style="cursor:crosshair;"></canvas>
+    </div>
+
+    <div class="panel">
+      <div class="panel-title">OPTICAL PIPELINE // CAMERA &amp; WAT SIMD128 FIELD</div>
+      <div style="display:flex; gap:10px; align-items:flex-start;">
+        <div>
+          <div class="muted" style="margin-bottom:3px;">RAW CAM (480x360)</div>
+          <canvas id="camCanvas" width="240" height="180"></canvas>
+          <video id="webcamVideo" autoplay playsinline muted style="display:none;"></video>
+        </div>
+        <div>
+          <div class="muted" style="margin-bottom:3px;">WAT SIMD128 MASK</div>
+          <canvas id="cvCanvas" width="240" height="360" style="width:120px; height:180px; image-rendering:pixelated;"></canvas>
+        </div>
+      </div>
+      <div class="panel-title" style="margin-top:10px;">PROCEDURAL GROWTH TELEMETRY</div>
+      <pre id="telemetry" style="width:372px; height:206px;"></pre>
+    </div>
+  </div>
+
+  <script type="module" src="/src/pages/growth.ts"></script>
+</body>
+</html>

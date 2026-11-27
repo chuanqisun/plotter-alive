@@ -24,6 +24,7 @@ export default defineConfig({
       input: {
         index: resolve(__dirname, 'index.html'),
         studio: resolve(__dirname, 'studio.html'),
+        growth: resolve(__dirname, 'growth.html'),
         projection: resolve(__dirname, 'projection.html'),
         intrinsics: resolve(__dirname, 'intrinsics.html'),
         cvUtility: resolve(__dirname, 'cv-utility.html'),

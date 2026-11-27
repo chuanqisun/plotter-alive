@@ -13,11 +13,12 @@ All pages share a minimalist black-on-white monospace technical aesthetic and ar
 | Page | Entry Point | Role |
 | :--- | :--- | :--- |
 | **00 Index** | `/index.html` | Minimal navigation hub + live readout of active camera, projection quad, optional intrinsics, and Line-us endpoint. |
-| **01 Studio** | `/studio.html` | Consolidated 3-workload prototype (*Ricochet Dialogue*, *Erosion & Memory*, *Refraction & Gravity*). Supports any connected webcam, optional intrinsics, in-browser hardware twin, or live WebSocket (`ws://localhost:1338` / `ws://line-us.local`). |
-| **02 Projection** | `/projection.html` | Fixed-camera projection mapping utility. Select any webcam, pick or drag 4 paper corners with a **4× precision crosshair loupe**, preview optional barrel undistortion, print a **1:1 60×90 mm registration sheet**, and save homography. |
-| **03 Intrinsics** | `/intrinsics.html` | **Optional** camera intrinsics calibration utility. Print a **1:1 7×5 chessboard sheet** (`6×4` inner corners, `12 mm` squares), capture tilted poses (or simulate 6 barrel-distorted poses), solve `(fx, fy, cx, cy, k1, k2)` via **Zhang's planar calibration**, export/import JSON, and toggle intrinsics on/off in the CV pipeline. |
-| **04 CV Sandbox** | `/cv-utility.html` | Stand-alone real-time CV exerciser for any webcam. Tune `SAT`/`VAL`/`PERSIST`/`SEP`, inspect live **Chamfer SDF normal vectors** and gravity-well centroids, and run a 120-frame 60 FPS kernel stress matrix. |
-| **05 Robotics** | `/robotics.html` | Stand-alone real-time Line-us exerciser & diagnostics (real hardware or local emulator). Includes an interactive **Click-to-Jog 60×90 mm pad** (Pen-Up/Pen-Down), 4 hardware test patterns (Boundary Sweep, CW/CCW Backlash, Pen-Lift Cam, 48-seg Circle), 30× RTT/DTIM Spike Probe, and safety-checked G-code REPL. |
+| **01 Studio** | `/studio.html` | Kinetic Dialogue 3-workload prototype (*Ricochet Dialogue*, *Erosion & Memory*, *Refraction & Gravity*). Supports any connected webcam, optional intrinsics, in-browser hardware twin, or live WebSocket (`ws://localhost:1338` / `ws://line-us.local`). |
+| **02 Growth** | `/growth.html` | **Procedural Growth** prototype uniting 4 evolution-aware organic growth algorithms (*Organic Silk Suture*, *Differential Lichen*, *Evolving Contours*, *Geodesic Voronoi*). Incrementally grows curved organic structures around hand-drawn crystal seeds while preserving permanent ink and open white space. |
+| **03 Projection** | `/projection.html` | Fixed-camera projection mapping utility. Select any webcam, pick or drag 4 paper corners with a **4× precision crosshair loupe**, preview optional barrel undistortion, print a **1:1 60×90 mm registration sheet**, and save homography. |
+| **04 Intrinsics** | `/intrinsics.html` | **Optional** camera intrinsics calibration utility. Print a **1:1 7×5 chessboard sheet** (`6×4` inner corners, `12 mm` squares), capture tilted poses (or simulate 6 barrel-distorted poses), solve `(fx, fy, cx, cy, k1, k2)` via **Zhang's planar calibration**, export/import JSON, and toggle intrinsics on/off in the CV pipeline. |
+| **05 CV Sandbox** | `/cv-utility.html` | Stand-alone real-time CV exerciser for any webcam. Tune `SAT`/`VAL`/`PERSIST`/`SEP`, inspect live **Chamfer SDF normal vectors** and gravity-well centroids, and run a 120-frame 60 FPS kernel stress matrix. |
+| **06 Robotics** | `/robotics.html` | Stand-alone real-time Line-us exerciser & diagnostics (real hardware or local emulator). Includes an interactive **Click-to-Jog 60×90 mm pad** (Pen-Up/Pen-Down), 4 hardware test patterns (Boundary Sweep, CW/CCW Backlash, Pen-Lift Cam, 48-seg Circle), 30× RTT/DTIM Spike Probe, and safety-checked G-code REPL. |
 
 ---
 
@@ -49,10 +50,10 @@ npx tsx emulator/lineus-emulator.ts --profile=lossy       # 25±15ms + 8% DTIM +
 
 ### Development Commands
 ```bash
-npm test              # Run all Vitest suites (kinematics, homography, intrinsics, protocol, twin, WASM CV, WS emulator)
+npm test              # Run all Vitest suites (kinematics, homography, intrinsics, protocol, twin, WASM CV, kinetic planner, procedural growth, WS emulator)
 npm run test:watch    # Watch mode
 npm run build:wasm    # Recompile wat/cv_hand_simd.wat -> public/cv_hand_simd.wasm
-npm run build         # Strict TypeScript check (tsc --noEmit) + 6-page Vite production build
+npm run build         # Strict TypeScript check (tsc --noEmit) + 7-page Vite production build
 ```
 
 ---
@@ -61,8 +62,8 @@ npm run build         # Strict TypeScript check (tsc --noEmit) + 6-page Vite pro
 
 ```text
 plotter-alive/
-├── index.html, studio.html, projection.html, intrinsics.html, cv-utility.html, robotics.html
-├── wat/cv_hand_simd.wat          # Hand-written WAT SIMD128 kernel (4.5 KB compiled)
+├── index.html, studio.html, growth.html, projection.html, intrinsics.html, cv-utility.html, robotics.html
+├── wat/cv_hand_simd.wat          # Hand-written WAT SIMD128 kernel (5.4 KB compiled)
 ├── public/cv_hand_simd.wasm      # Prebuilt WASM SIMD128 binary
 ├── emulator/lineus-emulator.ts   # Standalone Line-us Firmware 3.2.0 WS (:1338) + TCP (:1337) emulator
 ├── src/
@@ -79,11 +80,12 @@ plotter-alive/
 │   │   ├── transport.ts          # Production WebSocketLineUsTransport (hello, FIFO acks, watchdog, RTT)
 │   │   └── patterns.ts           # Physical integration test G-code patterns
 │   ├── prototypes/
-│   │   └── kinetic-planner.ts    # 3-workload kinetic reflection / memory / gravity planner
+│   │   ├── kinetic-planner.ts    # 3-workload kinetic reflection / memory / gravity planner
+│   │   └── procedural-growth.ts  # 4-mode evolution-aware Procedural Growth engine (Silk, Lichen, Contours, Geodesic Voronoi)
 │   ├── styles/minimal.css        # < 2 KB high-contrast black-on-white monospace CSS
-│   ├── ui/nav.ts                 # Shared 6-page navigation bar
-│   └── pages/                    # Entry points for index, studio, projection, intrinsics, cv-utility, robotics
-└── tests/                        # 7 Vitest suites (25 tests)
+│   ├── ui/nav.ts                 # Shared 7-page navigation bar
+│   └── pages/                    # Entry points for index, studio, growth, projection, intrinsics, cv-utility, robotics
+└── tests/                        # 9 Vitest suites (33 tests)
 ```
 
 ---
