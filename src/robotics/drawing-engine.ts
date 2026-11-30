@@ -100,6 +100,13 @@ export class LineUsDrawingEngine {
     void this.drain();
   }
 
+  /** Move to a paper point keeping the current pen state (pen-up unless `down`). */
+  moveTo(pt: PaperPoint, down = false): void {
+    this.queue.push({ x: pt.x, y: pt.y, down });
+    this.emit();
+    void this.drain();
+  }
+
   /** Enqueue a list of G01/G28 commands (e.g. boundary trace) into the same decoupled queue. */
   enqueueGCode(commands: string[]): void {
     let cx = this.armPos ? paperToMachine(this.armPos.x, this.armPos.y).x : 50;

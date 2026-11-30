@@ -19,7 +19,7 @@ WEBCAM QUAD   : ${JSON.stringify(cal.webcamQuad)}
 --------------------------------------
 HUMAN INK     : ${rgbToHex(cal.humanInkRgb)} (${cal.humanInkRgb.join(',')})
 PLOTTER INK   : ${rgbToHex(cal.plotterInkRgb)} (${cal.plotterInkRgb.join(',')})
-INK LATCH     : ${cal.persistFrames} frames
+INK LATCH     : ${cal.inkLatchSeconds} s
 --------------------------------------
 ARM MAPPING   : ${cal.armAffine ? `CALIBRATED (fit ${cal.armFitRmsMm?.toFixed(2)} mm${cal.armVerifyMaxMm !== null ? `, verified ${cal.armVerifyMaxMm.toFixed(2)} mm` : ''})` : 'NOMINAL (run 03 CALIBRATE step 5)'}`;
 }

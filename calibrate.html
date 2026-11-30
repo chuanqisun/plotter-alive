@@ -52,15 +52,15 @@
   <div class="grid">
     <div class="panel">
       <div class="panel-title">CAMERA</div>
-      <canvas id="camCanvas" width="480" height="360"></canvas>
+      <canvas id="camCanvas" width="1280" height="720" style="width:640px; height:360px;"></canvas>
       <video id="camVideo" autoplay playsinline muted style="display:none;"></video>
     </div>
 
     <div class="panel">
       <div class="panel-title">PAPER 60x90mm (CAMERA SPACE)</div>
       <div style="display:flex; gap:10px;">
-        <div><div class="muted">RECTIFIED</div><canvas id="rectCanvas" width="240" height="360"></canvas></div>
-        <div><div class="muted">INK: RED=HUMAN BLUE=PLOTTER</div><canvas id="inkCanvas" width="240" height="360"></canvas></div>
+        <div><div class="muted">RECTIFIED</div><canvas id="rectCanvas" width="480" height="720"></canvas></div>
+        <div><div class="muted">INK: BLUE=HUMAN RED=PLOTTER</div><canvas id="inkCanvas" width="480" height="720"></canvas></div>
       </div>
     </div>
 
@@ -85,12 +85,17 @@
       <!-- 2. LENS -->
       <div class="step-body" data-step="2">
         <p class="help">Optional — only needed if straight lines look curved near the image edges.
-          Print the chessboard, then hold it in view at <strong>3+ different tilts</strong> and press
-          CAPTURE each time (the board must be fully visible: dots appear when it is found). Then SOLVE.
-          Paper corners stay valid; redo step 5 afterwards.</p>
+          Print the chessboard and hold it fully in view (dots appear when it is found). Press
+          <strong>CAPTURE STILL</strong>, check the frozen frame — every dot on a square corner, rows joined
+          in order — then <strong>KEEP</strong> or <strong>RETAKE</strong>. Keep <strong>5+ different tilts</strong>
+          (include some near the frame edges), then SOLVE. Paper corners stay valid; redo step 5 afterwards.</p>
         <div class="row">
           <button id="btnPrintBoard">PRINT CHESSBOARD</button>
-          <button id="btnCapture">CAPTURE</button>
+          <button id="btnCapture">CAPTURE STILL</button>
+          <button id="btnKeep" disabled>KEEP</button>
+          <button id="btnRetake" disabled>RETAKE</button>
+        </div>
+        <div class="row">
           <button id="btnSolve" disabled>SOLVE</button>
           <button id="btnClearLens">CLEAR</button>
         </div>
@@ -117,8 +122,8 @@
       <!-- 4. INK COLORS -->
       <div class="step-body" data-step="4">
         <p class="help">Re-sample whenever the lighting changes. Press a SAMPLE button, then drag a circle
-          over that ink on the <strong>RECTIFIED</strong> view. Check that the INK view shows human ink in red
-          and plotter ink in blue, and nothing else. Saved automatically.</p>
+          over that ink on the <strong>RECTIFIED</strong> view. Check that the INK view shows human ink in blue
+          and plotter ink in red, and nothing else. Saved automatically.</p>
         <div class="row">
           <button id="btnSampleHuman">SAMPLE HUMAN INK</button>
           <span class="ink-swatch" id="swHuman"></span><span id="txtHuman" class="muted"></span>
@@ -136,11 +141,12 @@
 
       <!-- 5. ARM POSITION -->
       <div class="step-body" data-step="5">
-        <p class="help">Makes the arm draw exactly where the camera sees. Connect the plotter (blue pen, fresh
-          area of the sheet), then <strong>CALIBRATE</strong>: it draws 9 small dots inside the dashed box
-          (20% away from the edges), finds them with the camera and fits the arm mapping.
-          <strong>VERIFY</strong> draws 4 more dots and reports how far they land from where they should.
-          If a dot is not found, click it on the RECTIFIED view.</p>
+        <p class="help">Makes the arm draw exactly where the camera sees. Connect the plotter with the
+          registration sheet in place, then press <strong>CALIBRATE</strong>. The arm stops above each of the 9
+          printed crosshairs in turn. At each one: press <strong>PEN DOWN</strong> and <strong>PEN UP</strong>, look
+          where the pen touched, and <strong>click that spot</strong> on the enlarged RECTIFIED view (the magnifier
+          follows your cursor). The arm then moves on; <strong>UNDO</strong> goes back one point. After the 9th
+          point the arm mapping is fitted. <strong>VERIFY</strong> does the same at 4 other points and reports the error.</p>
         <div class="row">
           <input id="inpUrl" type="text" style="width:170px;" />
           <button id="btnFind">FIND LINE-US</button>
@@ -148,11 +154,20 @@
           <span id="connState" class="muted">[DISCONNECTED]</span>
         </div>
         <div class="row">
+          <button id="btnArmCenter" disabled>MOVE TO CENTER</button>
+          <button id="btnArmPen" disabled>PEN: UP</button>
+          <span id="armPos" class="muted"></span>
+        </div>
+        <div class="row">
           <button id="btnArmCal" disabled>CALIBRATE</button>
           <button id="btnArmVerify" disabled>VERIFY</button>
+          <button id="btnArmUndo" disabled>UNDO</button>
           <button id="btnArmReset">RESET TO NOMINAL</button>
         </div>
-        <pre id="armResult" class="result"></pre>
+        <div class="row" style="align-items:flex-start;">
+          <canvas id="armLoupe" width="160" height="160" style="border:1px solid #000;"></canvas>
+          <pre id="armResult" class="result" style="flex:1; margin:0;"></pre>
+        </div>
         <details style="margin-top:8px;">
           <summary>PEN HEIGHT (G31) — only if the pen skips or digs in at some corners</summary>
           <div class="row" style="margin-top:6px;">

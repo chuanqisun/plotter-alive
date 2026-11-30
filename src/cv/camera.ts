@@ -31,6 +31,14 @@ interface FocusTrackSettings extends MediaTrackSettings {
   focusDistance?: number;
 }
 
+/**
+ * Webcam capture mode used by every page. All pages must use the same mode: lens intrinsics are only
+ * valid for the sensor crop of the mode they were calibrated in (16:9 and 4:3 modes crop differently).
+ * Pages resize the frame into their own working canvas; intrinsics are rescaled per axis to match.
+ */
+export const CAPTURE_W = 1280;
+export const CAPTURE_H = 720;
+
 export class CameraManager {
   private stream: MediaStream | null = null;
   public activeDeviceId: string | null = null;

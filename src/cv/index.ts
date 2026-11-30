@@ -6,3 +6,4 @@ export * from './wasm-cv.ts';
 export * from './calibration-store.ts';
 export * from './ink-sampling.ts';
 export * from './registration-sheet.ts';
+export * from './lens-capture.ts';

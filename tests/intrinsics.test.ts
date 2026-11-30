@@ -100,13 +100,13 @@ describe('Camera Intrinsics (Zhang Calibration & Brown-Conrady Distortion)', () 
       const idealPaperQuad: QuadPoints = [[100, 40], [380, 40], [380, 320], [100, 320]];
       const Hmat = solveHomography(idealPaperQuad, [[0, 0], [W, 0], [W, H], [0, H]]);
 
-      // Place a crisp 5x5 red (human ink) dot at paper (12, 12) -> near outer lens corner where barrel shift is > 6 px
+      // Place a crisp 5x5 blue (human ink) dot at paper (12, 12) -> near outer lens corner where barrel shift is > 6 px
       const [ux, uy] = [100 + (12 / W) * 280, 40 + (12 / H) * 280];
       const [dx, dy] = distortPoint(gtIntrinsics, ux, uy);
       for (let y = Math.round(dy) - 2; y <= Math.round(dy) + 2; y++) {
         for (let x = Math.round(dx) - 2; x <= Math.round(dx) + 2; x++) {
           const p = (y * camW + x) * 4;
-          cam[p] = 200; cam[p + 1] = 30; cam[p + 2] = 30; cam[p + 3] = 255;
+          cam[p] = 10; cam[p + 1] = 32; cam[p + 2] = 144; cam[p + 3] = 255;
         }
       }
 

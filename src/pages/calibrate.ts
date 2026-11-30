@@ -20,7 +20,11 @@ import {
   sampleInkColor,
   saveCalibration,
   warpHomography,
+  CAPTURE_H,
+  CAPTURE_W,
+  poseDistancePx,
   type CVResult,
+  type Corners,
   type QuadPoints,
 } from '../cv/index.ts';
 import {
@@ -28,10 +32,7 @@ import {
   LineUsDrawingEngine,
   WebSocketLineUsTransport,
   calibrationTargets,
-  dotStroke,
-  findNewInkBlobs,
   fitAffine,
-  matchBlobsToTargets,
   paperToMachine,
   setArmCalibration,
   verificationTargets,
@@ -43,10 +44,12 @@ import { mountNav, setNavStatus } from '../ui/nav.ts';
 
 mountNav('calibrate', '// camera, lens, paper, ink & arm calibration');
 
-const CAM_W = 480;
-const CAM_H = 360;
-const W = 240; // rectified paper raster (4 px/mm)
-const H = 360;
+// The whole pipeline runs on native 1280x720 webcam frames; the camera canvas is shown at half size.
+const CAM_W = CAPTURE_W;
+const CAM_H = CAPTURE_H;
+const UI = CAM_H / 360; // overlay sizes are authored for the 640x360 on-screen view
+const W = 480; // rectified paper raster (8 px/mm: precise corner checks and dot clicking)
+const H = 720;
 const PX_PER_MM = W / 60;
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -58,6 +61,7 @@ const rectCanvas = $<HTMLCanvasElement>('rectCanvas');
 const rectCtx = rectCanvas.getContext('2d')!;
 const inkCtx = $<HTMLCanvasElement>('inkCanvas').getContext('2d')!;
 const loupeCtx = $<HTMLCanvasElement>('loupeCanvas').getContext('2d')!;
+const armLoupeCtx = $<HTMLCanvasElement>('armLoupe').getContext('2d')!;
 
 const rawOff = document.createElement('canvas');
 rawOff.width = CAM_W;
@@ -98,6 +102,9 @@ function setStep(n: number): void {
   pickStep = -1;
   camCanvas.classList.toggle('clickable', n === 3);
   rectCanvas.classList.toggle('clickable', n === 4 || n === 5);
+  // Bigger paper view while clicking dots
+  rectCanvas.style.width = n === 5 ? '400px' : '';
+  rectCanvas.style.height = n === 5 ? '600px' : '';
   renderInkUi();
 }
 
@@ -126,7 +133,7 @@ async function switchCamera(deviceId: string): Promise<void> {
     camMgr.stop();
   } else {
     try {
-      await camMgr.start(camVideo, deviceId, CAM_W, CAM_H, 30, getCameraFocus(cal, deviceId));
+      await camMgr.start(camVideo, deviceId, CAPTURE_W, CAPTURE_H, 30, getCameraFocus(cal, deviceId));
     } catch (e) {
       alert(`Camera failed: ${(e as Error).message}`);
       selCamera.value = 'sim';
@@ -153,11 +160,11 @@ function renderSimFrame(): void {
   rawCtx.fill();
   const cx = (tl[0] + tr[0] + br[0] + bl[0]) / 4;
   const cy = (tl[1] + tr[1] + br[1] + bl[1]) / 4;
-  rawCtx.strokeStyle = '#c81e1e';
-  rawCtx.lineWidth = 5;
-  rawCtx.beginPath(); rawCtx.arc(cx - 20, cy - 30, 40, -2.4, -0.6); rawCtx.stroke();
-  rawCtx.fillStyle = '#0a2090';
-  rawCtx.beginPath(); rawCtx.arc(cx + 40, cy + 60, 6, 0, Math.PI * 2); rawCtx.fill();
+  rawCtx.strokeStyle = '#0a2090'; // human (blue)
+  rawCtx.lineWidth = 5 * UI;
+  rawCtx.beginPath(); rawCtx.arc(cx - 20 * UI, cy - 30 * UI, 40 * UI, -2.4, -0.6); rawCtx.stroke();
+  rawCtx.fillStyle = '#c81e1e'; // plotter (red)
+  rawCtx.beginPath(); rawCtx.arc(cx + 40 * UI, cy + 60 * UI, 6 * UI, 0, Math.PI * 2); rawCtx.fill();
 }
 
 // ---------------------------------------------------------------------------
@@ -165,37 +172,89 @@ function renderSimFrame(): void {
 // ---------------------------------------------------------------------------
 const chkUseLens = $<HTMLInputElement>('chkUseLens');
 const btnSolve = $<HTMLButtonElement>('btnSolve');
-let lensPoses: Array<Array<[number, number]>> = [];
-let lensCorners: Array<[number, number]> | null = null;
+let lensPoses: Corners[] = [];
+let lensCorners: Corners | null = null; // live detection (~5 Hz), only a preview
 let lastLensDetect = 0;
+/**
+ * Capture-still-and-verify: CAPTURE STILL freezes one frame and detects the board on it; the user checks
+ * the overlay and KEEPs or RETAKEs it. No automatic stillness detection (the camera itself drifts ~1-2 px/s
+ * at 720p, which made "wait until still" unreliable).
+ */
+let still: { image: ImageData; corners: Corners | null } | null = null;
 
 function refreshLensUi(msg?: string): void {
   chkUseLens.checked = cal.useIntrinsics && Boolean(cal.intrinsics);
   chkUseLens.disabled = !cal.intrinsics;
-  btnSolve.disabled = lensPoses.length < 3;
+  btnSolve.disabled = lensPoses.length < 5 || still !== null;
+  $<HTMLButtonElement>('btnCapture').disabled = isSim() || still !== null;
+  $<HTMLButtonElement>('btnKeep').disabled = !still?.corners;
+  $<HTMLButtonElement>('btnRetake').disabled = !still;
   const intr = cal.intrinsics;
   $('lensStatus').textContent = msg ?? (isSim()
     ? 'Lens calibration needs a real webcam.'
-    : `Captured ${lensPoses.length} pose(s) (need 3+). ` +
-      (intr ? `Current: k1=${intr.k1.toFixed(3)}, k2=${intr.k2.toFixed(3)}, RMS ${intr.rmsError.toFixed(2)} px.` : 'No lens correction yet.'));
+    : `Kept ${lensPoses.length} pose(s) (need 5+, 6-8 recommended). ` +
+      (intr ? `Current: ${intr.width}x${intr.height}, k1=${intr.k1.toFixed(3)}, k2=${intr.k2.toFixed(3)}, RMS ${intr.rmsError.toFixed(2)} px.` : 'No lens correction yet.'));
 }
+
 $<HTMLButtonElement>('btnCapture').onclick = () => {
-  if (!lensCorners) { refreshLensUi('Chessboard not found — hold it flat, fully visible and well lit.'); return; }
-  lensPoses.push(lensCorners.map(([x, y]) => [x, y]));
+  if (isSim()) return;
+  const image = rawCtx.getImageData(0, 0, CAM_W, CAM_H);
+  still = { image, corners: detectChessboardCorners(image.data, CAM_W, CAM_H, DEFAULT_BOARD_SPEC) };
+  refreshLensUi(still.corners
+    ? 'Check the still: every dot on a square corner, rows joined in order (red = first). KEEP or RETAKE.'
+    : 'Chessboard not found in this still (blurred, cut off or glare?). RETAKE.');
+};
+$<HTMLButtonElement>('btnKeep').onclick = () => {
+  if (!still?.corners) return;
+  const corners = still.corners;
+  const minDist = Math.min(...lensPoses.map((p) => poseDistancePx(p, corners)));
+  still = null;
+  if (minDist < 0.04 * CAM_W) {
+    refreshLensUi('Not kept: too similar to an earlier pose — tilt or move the board more, then CAPTURE STILL.');
+    return;
+  }
+  lensPoses.push(corners);
+  refreshLensUi(`Kept pose ${lensPoses.length}. Tilt the board differently (~20-40 deg, also near the frame edges) and CAPTURE STILL again.`);
+};
+$<HTMLButtonElement>('btnRetake').onclick = () => {
+  still = null;
   refreshLensUi();
 };
+
+/** Overlay detected corners: rows joined in order, first corner red. */
+function drawBoardCorners(corners: Corners, strong: boolean): void {
+  const cols = DEFAULT_BOARD_SPEC.innerCols;
+  cctx.strokeStyle = strong ? '#1d4ed8' : 'rgba(29,78,216,0.5)';
+  cctx.lineWidth = (strong ? 1.5 : 1) * UI;
+  for (let r = 0; r < DEFAULT_BOARD_SPEC.innerRows; r++) {
+    cctx.beginPath();
+    for (let c = 0; c < cols; c++) {
+      const [x, y] = corners[r * cols + c];
+      if (c === 0) cctx.moveTo(x, y); else cctx.lineTo(x, y);
+    }
+    cctx.stroke();
+  }
+  corners.forEach(([x, y], k) => {
+    cctx.fillStyle = k === 0 ? '#c81e1e' : '#1d4ed8';
+    cctx.beginPath(); cctx.arc(x, y, (k === 0 ? 4 : 3) * UI, 0, Math.PI * 2); cctx.fill();
+  });
+}
+
 btnSolve.onclick = () => {
   try {
     cal.intrinsics = calibrateCameraZhang(lensPoses, DEFAULT_BOARD_SPEC, CAM_W, CAM_H);
     cal.useIntrinsics = true;
     save();
-    refreshLensUi(`Solved (RMS ${cal.intrinsics.rmsError.toFixed(2)} px) and enabled. Redo step 5 (arm) afterwards.`);
+    const rms = cal.intrinsics.rmsError;
+    refreshLensUi(`Solved (RMS ${rms.toFixed(2)} px) and enabled. ` +
+      (rms > 1 ? 'RMS is high — CLEAR and recapture with steadier, more varied tilts. ' : '') + 'Redo step 5 (arm) afterwards.');
   } catch (e) {
     refreshLensUi(`Solve failed: ${(e as Error).message}`);
   }
 };
 $<HTMLButtonElement>('btnClearLens').onclick = () => {
   lensPoses = [];
+  still = null;
   cal.intrinsics = null;
   cal.useIntrinsics = false;
   save();
@@ -243,7 +302,7 @@ camCanvas.addEventListener('pointerdown', (ev) => {
     }
     return;
   }
-  dragIdx = q.findIndex(([qx, qy]) => Math.hypot(qx - pt[0], qy - pt[1]) < 16);
+  dragIdx = q.findIndex(([qx, qy]) => Math.hypot(qx - pt[0], qy - pt[1]) < 16 * UI);
   if (dragIdx >= 0) camCanvas.setPointerCapture(ev.pointerId);
 });
 camCanvas.addEventListener('pointermove', (ev) => {
@@ -258,7 +317,7 @@ camCanvas.addEventListener('pointerup', () => {
 function drawQuadOverlay(editing: boolean): void {
   const q = activeQuad();
   cctx.strokeStyle = editing ? '#000' : 'rgba(0,0,0,0.35)';
-  cctx.lineWidth = editing ? 1.5 : 1;
+  cctx.lineWidth = (editing ? 1.5 : 1) * UI;
   cctx.beginPath();
   cctx.moveTo(q[0][0], q[0][1]);
   for (let i = 1; i < 4; i++) cctx.lineTo(q[i][0], q[i][1]);
@@ -267,8 +326,8 @@ function drawQuadOverlay(editing: boolean): void {
   if (!editing) return;
   for (let i = 0; i < 4; i++) {
     cctx.fillStyle = dragIdx === i || pickStep === i ? '#000' : '#fff';
-    cctx.fillRect(q[i][0] - 5, q[i][1] - 5, 10, 10);
-    cctx.strokeRect(q[i][0] - 5, q[i][1] - 5, 10, 10);
+    cctx.fillRect(q[i][0] - 5 * UI, q[i][1] - 5 * UI, 10 * UI, 10 * UI);
+    cctx.strokeRect(q[i][0] - 5 * UI, q[i][1] - 5 * UI, 10 * UI, 10 * UI);
   }
   // 4x magnifier around the cursor / dragged corner
   const [lx, ly] = dragIdx >= 0 ? q[dragIdx] : hoverPt;
@@ -311,7 +370,7 @@ $<HTMLButtonElement>('btnDefaultInk').onclick = () => {
   cal.plotterInkRgb = [...DEFAULT_INK_COLORS.plotter];
   save();
   engine.resetPersistence();
-  inkStatus('Restored default colors (red human, blue plotter).');
+  inkStatus('Restored default colors (blue human, red plotter).');
   renderInkUi();
 };
 $<HTMLButtonElement>('btnClearLatch').onclick = () => {
@@ -330,10 +389,12 @@ rectCanvas.addEventListener('pointerdown', (ev) => {
     dragCircle = { cx: x, cy: y, r: 0 };
     rectCanvas.setPointerCapture(ev.pointerId);
   } else if (step === 5) {
-    placeMissingDot({ x: x / PX_PER_MM, y: y / PX_PER_MM });
+    placeTouchdown({ x: x / PX_PER_MM, y: y / PX_PER_MM });
   }
 });
+rectCanvas.addEventListener('pointerleave', () => { armHover = null; });
 rectCanvas.addEventListener('pointermove', (ev) => {
+  if (step === 5) armHover = rectPoint(ev);
   if (!dragCircle) return;
   const [x, y] = rectPoint(ev);
   dragCircle.r = Math.hypot(x - dragCircle.cx, y - dragCircle.cy);
@@ -352,7 +413,7 @@ rectCanvas.addEventListener('pointerup', () => {
 });
 
 // ---------------------------------------------------------------------------
-// 5. Arm position (camera closed loop)
+// 5. Arm position (manual touchdown: no CV detection of the dots)
 // ---------------------------------------------------------------------------
 const inpUrl = $<HTMLInputElement>('inpUrl');
 const btnConnect = $<HTMLButtonElement>('btnConnect');
@@ -363,11 +424,13 @@ inpUrl.value = cal.endpointUrl;
 
 interface ArmRun {
   mode: 'calibrate' | 'verify';
-  targets: Point2D[]; // intended paper mm
-  commanded: Point2D[]; // machine mm actually sent
-  measured: Array<Point2D | null>; // camera paper mm
+  targets: Point2D[]; // intended paper mm (the printed crosshairs for CALIBRATE)
+  commanded: Array<Point2D | null>; // machine mm the arm was sent to for each point
+  measured: Array<Point2D | null>; // paper mm where the user saw the pen touch down (clicked)
+  done?: boolean;
 }
 let armRun: ArmRun | null = null;
+let armHover: [number, number] | null = null; // cursor over the RECTIFIED view (raster px), for the magnifier
 let armBusy = false;
 
 const connected = () => robot.transport?.state === 'CONNECTED';
@@ -376,6 +439,8 @@ function setArmButtons(): void {
   btnArmCal.disabled = !connected() || armBusy;
   btnArmVerify.disabled = !connected() || armBusy;
   $<HTMLButtonElement>('btnLvlGo').disabled = !connected() || armBusy;
+  $<HTMLButtonElement>('btnArmCenter').disabled = !connected() || armBusy;
+  $<HTMLButtonElement>('btnArmPen').disabled = !connected() || armBusy;
   $<HTMLButtonElement>('btnLvlApply').disabled = !connected() || armBusy;
 }
 
@@ -439,51 +504,63 @@ async function waitRobotIdle(timeoutMs = 180_000): Promise<void> {
   while ((robot.running || robot.queue.length > 0) && performance.now() - t0 < timeoutMs) await sleep(100);
 }
 
-/** Draw a dot at each target (through the current arm mapping), park the arm, find the new dots. */
-async function drawAndDetect(mode: ArmRun['mode'], targets: Point2D[]): Promise<void> {
-  if (!lastRes) return;
+/** Lift the pen if needed and travel to point k (through the current arm mapping). */
+async function goToPoint(k: number): Promise<void> {
+  const run = armRun;
+  if (!run) return;
   armBusy = true;
   setArmButtons();
-  armRun = null;
-  const baseline = Uint8Array.from(lastRes.plotterMask);
-  const commanded = targets.map((t) => paperToMachine(t.x, t.y));
-  armStatus(`Drawing ${targets.length} dots...`);
-  for (const t of targets) {
-    const pts = dotStroke(t);
-    robot.startStroke(pts[0]);
-    for (const p of pts.slice(1)) robot.extendStroke(p, 0);
-    robot.endStroke(null);
-  }
+  const t = run.targets[k];
+  if (robot.penDown) await robot.setPen(false);
+  run.commanded[k] = paperToMachine(t.x, t.y);
+  robot.moveTo(t, false);
   await waitRobotIdle();
-  await robot.home();
-  armStatus('Looking for the dots...');
-  await sleep(2500); // arm leaves the paper; ink latches
-  const blobs = findNewInkBlobs(lastRes.plotterMask, baseline, W, H, PX_PER_MM);
-  armRun = { mode, targets, commanded, measured: matchBlobsToTargets(blobs, targets) };
   armBusy = false;
   setArmButtons();
   continueArmRun();
 }
 
-function placeMissingDot(p: Point2D): void {
-  if (!armRun) return;
-  const k = armRun.measured.indexOf(null);
+function startArmRun(mode: ArmRun['mode'], targets: Point2D[]): void {
+  armRun = { mode, targets, commanded: targets.map(() => null), measured: targets.map(() => null) };
+  void goToPoint(0);
+}
+
+/** The user clicked where the pen touched down for the current point. */
+function placeTouchdown(p: Point2D): void {
+  const run = armRun;
+  if (!run || run.done || armBusy) return;
+  const k = run.measured.indexOf(null);
   if (k < 0) return;
-  armRun.measured[k] = p;
-  continueArmRun();
+  run.measured[k] = p;
+  if (k + 1 < run.targets.length) void goToPoint(k + 1);
+  else continueArmRun();
+}
+
+function undoPoint(): void {
+  const run = armRun;
+  if (!run || run.done || armBusy) return;
+  const prev = run.measured.indexOf(null) - 1;
+  if (prev < 0) return;
+  run.measured[prev] = null;
+  void goToPoint(prev);
 }
 
 function continueArmRun(): void {
-  if (!armRun) return;
-  const k = armRun.measured.indexOf(null);
+  const run = armRun;
+  $<HTMLButtonElement>('btnArmUndo').disabled = !run || !!run.done || armBusy || run.measured[0] === null;
+  if (!run) return;
+  const k = run.measured.indexOf(null);
   if (k >= 0) {
-    armStatus(`Dot #${k + 1} was not found automatically. Click its center on the RECTIFIED view ` +
-      '(the numbered cross shows where it was aimed).');
+    armStatus(`Point ${k + 1} of ${run.targets.length}: the arm is above ${run.mode === 'calibrate' ? 'crosshair' : 'point'} #${k + 1}.\n` +
+      'Press PEN DOWN, then PEN UP (repeat if needed). Then click exactly where the pen touched on the\n' +
+      'RECTIFIED view (use the magnifier). The arm then moves to the next point. UNDO goes back one point.');
     return;
   }
-  const { targets, commanded } = armRun;
-  const measured = armRun.measured as Point2D[];
-  if (armRun.mode === 'calibrate') {
+  if (robot.penDown) void robot.setPen(false);
+  const targets = run.targets;
+  const commanded = run.commanded as Point2D[];
+  const measured = run.measured as Point2D[];
+  if (run.mode === 'calibrate') {
     try {
       const fit = fitAffine(measured, commanded);
       cal.armAffine = fit.affine;
@@ -491,9 +568,9 @@ function continueArmRun(): void {
       cal.armVerifyMaxMm = null;
       setArmCalibration(fit.affine);
       save();
-      armStatus(`Calibrated from ${measured.length} dots. Residuals (mm): ${fit.residualsMm.map((r) => r.toFixed(2)).join(' ')}\n` +
-        (fit.maxMm > 1 ? 'Some residuals exceed 1 mm — check the paper corners (step 3) and that the paper did not move.\n' : '') +
-        'Now press VERIFY on a fresh area.');
+      armStatus(`Calibrated from ${measured.length} touchdowns. Residuals (mm): ${fit.residualsMm.map((r) => r.toFixed(2)).join(' ')}\n` +
+        (fit.maxMm > 1 ? 'Some residuals exceed 1 mm — a click may be off, or the paper moved. Run CALIBRATE again.\n' : '') +
+        'Now press VERIFY.');
     } catch (e) {
       armStatus(`Fit failed: ${(e as Error).message}`);
     }
@@ -502,13 +579,29 @@ function continueArmRun(): void {
     const max = Math.max(...errs);
     cal.armVerifyMaxMm = max;
     save();
-    armStatus(`Camera-measured error per dot (mm): ${errs.map((e) => e.toFixed(2)).join(' ')}\n` +
+    armStatus(`Error per touchdown (mm): ${errs.map((e) => e.toFixed(2)).join(' ')}\n` +
       (max <= 0.5 ? 'PASS: camera and arm overlap within 0.5 mm.' : max <= 1.0 ? 'OK: within 1 mm.' : 'FAIL: over 1 mm — run CALIBRATE again.'));
   }
+  run.done = true;
+  $<HTMLButtonElement>('btnArmUndo').disabled = true;
 }
 
-btnArmCal.onclick = () => { void drawAndDetect('calibrate', calibrationTargets()); };
-btnArmVerify.onclick = () => { void drawAndDetect('verify', verificationTargets()); };
+// Manual jog: travel pen-up to the centre of the drawing area, then pen up/down in place
+const PAPER_CENTER = { x: 30, y: 45 };
+$<HTMLButtonElement>('btnArmCenter').onclick = async () => {
+  if (robot.penDown) await robot.setPen(false); // never drag a line to the centre
+  robot.moveTo(PAPER_CENTER, false);
+};
+$<HTMLButtonElement>('btnArmPen').onclick = () => { void robot.setPen(!robot.penDown); };
+robot.onChange(() => {
+  $('btnArmPen').textContent = robot.penDown ? 'PEN: DOWN (click to lift)' : 'PEN: UP (click to lower)';
+  const p = robot.armPos;
+  $('armPos').textContent = p ? `arm at paper (${p.x.toFixed(1)}, ${p.y.toFixed(1)}) mm${robot.running ? ' — moving' : ''}` : '';
+});
+
+btnArmCal.onclick = () => startArmRun('calibrate', calibrationTargets());
+btnArmVerify.onclick = () => startArmRun('verify', verificationTargets());
+$<HTMLButtonElement>('btnArmUndo').onclick = undoPoint;
 $<HTMLButtonElement>('btnArmReset').onclick = () => {
   cal.armAffine = null;
   cal.armFitRmsMm = null;
@@ -540,19 +633,25 @@ function drawArmOverlay(): void {
   rectCtx.strokeRect(r.x0 * s, r.y0 * s, (r.x1 - r.x0) * s, (r.y1 - r.y0) * s);
   rectCtx.setLineDash([]);
   const targets = armRun?.targets ?? calibrationTargets();
-  rectCtx.font = '9px monospace';
+  const next = armRun && !armRun.done ? armRun.measured.indexOf(null) : -1;
+  rectCtx.font = 'bold 12px monospace';
+  rectCtx.lineWidth = 1.5;
   targets.forEach((t, i) => {
-    rectCtx.strokeStyle = '#666';
-    rectCtx.beginPath();
-    rectCtx.moveTo(t.x * s - 4, t.y * s); rectCtx.lineTo(t.x * s + 4, t.y * s);
-    rectCtx.moveTo(t.x * s, t.y * s - 4); rectCtx.lineTo(t.x * s, t.y * s + 4);
-    rectCtx.stroke();
-    rectCtx.fillStyle = '#000';
-    rectCtx.fillText(String(i + 1), t.x * s + 4, t.y * s - 4);
     const m = armRun?.measured[i];
+    if (i === next) {
+      rectCtx.strokeStyle = '#c81e1e';
+      rectCtx.beginPath(); rectCtx.arc(t.x * s, t.y * s, 3 * s, 0, Math.PI * 2); rectCtx.stroke();
+    }
+    rectCtx.fillStyle = i === next ? '#c81e1e' : '#000';
+    rectCtx.fillText(String(i + 1), t.x * s + 3 * s, t.y * s - 2 * s);
     if (m) {
+      // clicked centre: small blue cross + line from where it was aimed
       rectCtx.strokeStyle = '#1d4ed8';
-      rectCtx.beginPath(); rectCtx.arc(m.x * s, m.y * s, 4, 0, Math.PI * 2); rectCtx.stroke();
+      rectCtx.beginPath();
+      rectCtx.moveTo(m.x * s - 6, m.y * s); rectCtx.lineTo(m.x * s + 6, m.y * s);
+      rectCtx.moveTo(m.x * s, m.y * s - 6); rectCtx.lineTo(m.x * s, m.y * s + 6);
+      rectCtx.moveTo(t.x * s, t.y * s); rectCtx.lineTo(m.x * s, m.y * s);
+      rectCtx.stroke();
     }
   });
   rectCtx.restore();
@@ -580,7 +679,7 @@ function loop(now: number): void {
   if (engine.ready) {
     const intr = activeIntr();
     lastRes = engine.process(raw, CAM_W, CAM_H, warpHomography(activeQuad(), W, H, intr), {
-      workload: 0, inkColors: getInkColors(cal), persistFrames: cal.persistFrames, intrinsics: intr,
+      workload: 0, inkColors: getInkColors(cal), latchSeconds: cal.inkLatchSeconds, intrinsics: intr,
     });
     rectCtx.putImageData(new ImageData(new Uint8ClampedArray(lastRes.warpRgba), W, H), 0, 0);
     inkCtx.putImageData(new ImageData(new Uint8ClampedArray(lastRes.visRgba), W, H), 0, 0);
@@ -588,13 +687,21 @@ function loop(now: number): void {
   }
 
   if (step === 2 && !isSim()) {
-    if (now - lastLensDetect > 160) {
-      lastLensDetect = now;
-      lensCorners = detectChessboardCorners(raw, CAM_W, CAM_H, DEFAULT_BOARD_SPEC);
-    }
-    for (const [x, y] of lensCorners ?? []) {
-      cctx.fillStyle = '#1d4ed8';
-      cctx.beginPath(); cctx.arc(x, y, 3, 0, Math.PI * 2); cctx.fill();
+    if (still) {
+      // Frozen frame under review
+      cctx.putImageData(still.image, 0, 0);
+      if (still.corners) drawBoardCorners(still.corners, true);
+      cctx.fillStyle = 'rgba(0,0,0,0.7)';
+      cctx.fillRect(0, 0, 150 * UI, 18 * UI);
+      cctx.fillStyle = '#fff';
+      cctx.font = `${12 * UI}px monospace`;
+      cctx.fillText('STILL - KEEP / RETAKE', 6 * UI, 13 * UI);
+    } else {
+      if (now - lastLensDetect > 200) {
+        lastLensDetect = now;
+        lensCorners = detectChessboardCorners(raw, CAM_W, CAM_H, DEFAULT_BOARD_SPEC);
+      }
+      if (lensCorners) drawBoardCorners(lensCorners, false);
     }
   }
   drawQuadOverlay(step === 3);
@@ -604,7 +711,22 @@ function loop(now: number): void {
     rectCtx.beginPath(); rectCtx.arc(dragCircle.cx, dragCircle.cy, Math.max(dragCircle.r, PX_PER_MM), 0, Math.PI * 2); rectCtx.stroke();
     rectCtx.setLineDash([]);
   }
-  if (step === 5) drawArmOverlay();
+  if (step === 5) {
+    drawArmOverlay();
+    // 4x magnifier around the cursor (5 x 5 mm of paper)
+    const half = 2.5 * PX_PER_MM;
+    armLoupeCtx.fillStyle = '#fff';
+    armLoupeCtx.fillRect(0, 0, 160, 160);
+    if (armHover) {
+      armLoupeCtx.imageSmoothingEnabled = false;
+      armLoupeCtx.drawImage(rectCanvas, armHover[0] - half, armHover[1] - half, half * 2, half * 2, 0, 0, 160, 160);
+      armLoupeCtx.strokeStyle = '#c81e1e';
+      armLoupeCtx.beginPath();
+      armLoupeCtx.moveTo(80, 0); armLoupeCtx.lineTo(80, 160);
+      armLoupeCtx.moveTo(0, 80); armLoupeCtx.lineTo(160, 80);
+      armLoupeCtx.stroke();
+    }
+  }
   requestAnimationFrame(loop);
 }
 

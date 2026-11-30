@@ -3,20 +3,25 @@
 import { solveHomography, type HomographyMatrix, type QuadPoints } from './homography.ts';
 import type { FocusSettings } from './camera.ts';
 import { undistortPoint, type CameraIntrinsics } from './intrinsics.ts';
-import { DEFAULT_INK_COLORS, DEFAULT_PERSIST_FRAMES, type InkColorRefs, type RGB } from './wasm-cv.ts';
+import { DEFAULT_INK_COLORS, DEFAULT_LATCH_SECONDS, type InkColorRefs, type RGB } from './wasm-cv.ts';
 
 export interface CalibrationProfile {
   cameraDeviceId: string; // 'sim' or MediaDeviceInfo.deviceId
+  /** Paper corners as clicked on the camera frame (CAMERA_FRAME pixels), sim and webcam. */
   simQuad: QuadPoints;
   webcamQuad: QuadPoints;
-  /** Consecutive frames an ink color must be seen before it latches (additive ink). */
-  persistFrames: number;
+  /** Camera frame the corners / lens / arm fit were made in; a mismatch resets them on load. */
+  cameraFrame: string;
+  /** Seconds an ink color must be present before it latches (additive ink; rejects shadows, hands, pens). */
+  inkLatchSeconds: number;
   endpointUrl: string;
   useIntrinsics: boolean;
   intrinsics: CameraIntrinsics | null;
-  /** Ink reference colors (rectified-view RGB); defaults = red human marker, blue plotter pen. */
+  /** Ink reference colors (rectified-view RGB); defaults = blue human marker, red plotter pen. */
   plotterInkRgb: RGB;
   humanInkRgb: RGB;
+  /** Pen assignment the ink colors were stored under ('blue-human' since the pens were swapped). */
+  inkAssignment: string;
   /** Per-webcam focus settings keyed by MediaDeviceInfo.deviceId. */
   cameraFocus: Record<string, FocusSettings>;
   /**
@@ -31,26 +36,31 @@ export interface CalibrationProfile {
 
 const STORAGE_KEY = 'plotter-alive:calibration:v3';
 
+/** Every page runs the CV pipeline on native 1280x720 webcam frames (see CAPTURE_W / CAPTURE_H). */
+export const CAMERA_FRAME = '1280x720';
+
 export const DEFAULT_CALIBRATION: CalibrationProfile = {
   cameraDeviceId: 'sim',
   simQuad: [
-    [112, 22],
-    [352, 30],
-    [386, 336],
-    [84, 326],
+    [384, 44],
+    [864, 60],
+    [932, 672],
+    [328, 652],
   ],
   webcamQuad: [
-    [120, 18],
-    [360, 18],
-    [360, 342],
-    [120, 342],
+    [460, 40],
+    [820, 40],
+    [820, 680],
+    [460, 680],
   ],
-  persistFrames: DEFAULT_PERSIST_FRAMES,
+  cameraFrame: CAMERA_FRAME,
+  inkLatchSeconds: DEFAULT_LATCH_SECONDS,
   endpointUrl: 'ws://localhost:1338',
   useIntrinsics: false,
   intrinsics: null,
   plotterInkRgb: [...DEFAULT_INK_COLORS.plotter],
   humanInkRgb: [...DEFAULT_INK_COLORS.human],
+  inkAssignment: 'blue-human',
   cameraFocus: {},
   armAffine: null,
   armFitRmsMm: null,
@@ -65,6 +75,24 @@ export function loadCalibration(): CalibrationProfile {
     // Older profiles stored unsampled ink colors as null
     cal.plotterInkRgb ??= [...DEFAULT_INK_COLORS.plotter];
     cal.humanInkRgb ??= [...DEFAULT_INK_COLORS.human];
+    // Pens were swapped (human: red -> blue, plotter: blue -> red): swap colors stored the old way, once
+    if (cal.inkAssignment !== 'blue-human') {
+      const [hr, , hb] = cal.humanInkRgb;
+      const [pr, , pb] = cal.plotterInkRgb;
+      if (hr > hb && pb > pr) [cal.humanInkRgb, cal.plotterInkRgb] = [cal.plotterInkRgb, cal.humanInkRgb];
+      cal.inkAssignment = 'blue-human';
+    }
+    // Corners, lens and arm fit made in another camera frame are meaningless now: start those over
+    if (cal.cameraFrame !== CAMERA_FRAME) {
+      cal.simQuad = structuredClone(DEFAULT_CALIBRATION.simQuad);
+      cal.webcamQuad = structuredClone(DEFAULT_CALIBRATION.webcamQuad);
+      cal.intrinsics = null;
+      cal.useIntrinsics = false;
+      cal.armAffine = null;
+      cal.armFitRmsMm = null;
+      cal.armVerifyMaxMm = null;
+      cal.cameraFrame = CAMERA_FRAME;
+    }
     return cal;
   } catch {
     return structuredClone(DEFAULT_CALIBRATION);

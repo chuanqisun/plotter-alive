@@ -1,4 +1,6 @@
 import {
+  CAPTURE_H,
+  CAPTURE_W,
   CameraManager,
   WatSimdCVEngine,
   getActiveIntrinsics,
@@ -77,8 +79,10 @@ chkIntrinsics.disabled = !cal.intrinsics;
 const GT_W = 480;
 const GT_H = 720;
 const GT_S = 8;
-const CAM_W = 480;
-const CAM_H = 360;
+// The whole pipeline runs on native 1280x720 webcam frames (sim camera renders at the same size).
+const CAM_W = CAPTURE_W;
+const CAM_H = CAPTURE_H;
+const SIM_S = CAM_H / 360; // sim geometry was authored for a 480x360 frame
 
 const humanC = document.createElement('canvas');
 humanC.width = GT_W;
@@ -105,9 +109,9 @@ const rawCamImg = rawCamCtx.createImageData(CAM_W, CAM_H);
 
 
 const cvEngine = new WatSimdCVEngine();
-// Synthetic rig inks match the real rig defaults: red human marker, blue plotter pen.
-const HUMAN_INK = '#c81e1e';
-const PLOTTER_INK = '#0a2090';
+// Synthetic rig inks match the real rig defaults: blue human marker, red plotter pen.
+const HUMAN_INK = '#0a2090';
+const PLOTTER_INK = '#c81e1e';
 const camQueue = new CameraDelayQueue();
 const hwTwin = new LineUsHardwareTwin();
 const growthEngine = new ProceduralGrowthEngine('silk');
@@ -126,7 +130,7 @@ let latestCV: CVResult | null = null;
 
 for (let cy = 0; cy < CAM_H; cy++) {
   for (let cx = 0; cx < CAM_W; cx++) {
-    const r = Math.min(1, Math.hypot(cx - 210, cy - 140) / 300);
+    const r = Math.min(1, Math.hypot(cx - CAM_W * 0.44, cy - CAM_H * 0.39) / (300 * SIM_S));
     simVignette[cy * CAM_W + cx] = 1.0 - 0.12 * r * r;
   }
 }
@@ -307,7 +311,7 @@ function renderSyntheticCamera(nowMs: number): Uint8ClampedArray {
 
   rawCamCtx.save();
   rawCamCtx.strokeStyle = 'rgba(20,20,20,0.92)';
-  rawCamCtx.lineWidth = 10;
+  rawCamCtx.lineWidth = 10 * SIM_S;
   rawCamCtx.lineCap = 'round';
   rawCamCtx.beginPath();
   rawCamCtx.moveTo(cBase[0], cBase[1]);
@@ -316,7 +320,7 @@ function renderSyntheticCamera(nowMs: number): Uint8ClampedArray {
   rawCamCtx.stroke();
   // White pen clamp at the nib
   rawCamCtx.fillStyle = '#f2f2f0';
-  rawCamCtx.beginPath(); rawCamCtx.arc(cPen[0], cPen[1], 7, 0, Math.PI * 2); rawCamCtx.fill();
+  rawCamCtx.beginPath(); rawCamCtx.arc(cPen[0], cPen[1], 7 * SIM_S, 0, Math.PI * 2); rawCamCtx.fill();
   rawCamCtx.restore();
 
   const finalFrame = new Uint8ClampedArray(rawCamCtx.getImageData(0, 0, CAM_W, CAM_H).data);
@@ -599,7 +603,7 @@ async function switchCamera(deviceId: string): Promise<void> {
     camMgr.stop();
   } else {
     try {
-      await camMgr.start(webcamVideo, deviceId, CAM_W, CAM_H, 60, getCameraFocus(cal, deviceId));
+      await camMgr.start(webcamVideo, deviceId, CAPTURE_W, CAPTURE_H, 30, getCameraFocus(cal, deviceId));
     } catch (err) {
       alert(`Camera failed: ${(err as Error).message}`);
       selCamera.value = 'sim';
@@ -653,7 +657,7 @@ function loop(now: number): void {
     latestCV = cvEngine.process(ready.rgba, CAM_W, CAM_H, warpHomography(activeQuad, cvW, cvH, activeIntr), {
       workload: 0,
       inkColors: getInkColors(cal),
-      persistFrames: cal.persistFrames,
+      latchSeconds: cal.inkLatchSeconds,
       intrinsics: activeIntr,
     });
     pushRing(cvTimes, latestCV.timings.totalMs);

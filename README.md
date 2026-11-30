@@ -4,7 +4,7 @@ Modular real-time computer vision and robotics workbench for interactive art wit
 
 The system separates reusable **Computer Vision (`src/cv`)** and **Robotics (`src/robotics`)** libraries from experimental **Prototypes (`src/prototypes`)**, powered by a hand-written **4.5 KB WebAssembly Text (WAT) SIMD128** kernel (`wat/cv_hand_simd.wat`) that runs fused lens undistortion + perspective homography + color ink segmentation + Chamfer SDF normal extraction in **< 2 ms** per frame.
 
-**Ink tracking** is plain color segmentation: a pixel is ink if it is saturated (chroma/max > 0.31, chroma ≥ 20) and its hue is within ±14° of an ink color — red = human (default), blue = plotter. Ink is assumed additive: a pixel seen as ink for ~8 frames latches permanently, so the plotter arm (black), pen clamp (white), hand and pen can occlude ink but never erase it, and moving occluders never latch. Ink colors can be re-sampled on the CV Sandbox page.
+**Ink tracking** is plain color segmentation: a pixel is ink if it is saturated (chroma/max > 0.45, chroma ≥ 20) and its hue is within ±14° of an ink color — blue = human (default), red = plotter. Ink is assumed additive: a pixel seen as ink for ~2 s latches permanently, so the plotter arm (black), pen clamp (white), hand and pen can occlude ink but never erase it, while things that come and go (hands, pens, shadows) never latch. Both thresholds were tuned on a live recording of a hand, a blue-tipped pen and shadows moving over the sheet. Ink colors can be re-sampled in 03 Calibrate, step 4.
 
 ---
 
@@ -17,7 +17,7 @@ All pages share a minimalist black-on-white monospace technical aesthetic and ar
 | **00 Index** | `/index.html` | Minimal navigation hub + live readout of active camera, projection quad, optional intrinsics, and Line-us endpoint. |
 | **01 Studio** | `/studio.html` | Kinetic Dialogue 3-workload prototype (*Ricochet Dialogue*, *Erosion & Memory*, *Refraction & Gravity*). Supports any connected webcam, optional intrinsics, in-browser hardware twin, or live WebSocket (`ws://localhost:1338` / `ws://line-us.local`). |
 | **02 Growth** | `/growth.html` | **Procedural Growth** prototype uniting 4 evolution-aware organic growth algorithms (*Organic Silk Suture*, *Differential Lichen*, *Evolving Contours*, *Geodesic Voronoi*). Incrementally grows curved organic structures around hand-drawn crystal seeds while preserving permanent ink and open white space. |
-| **03 Calibrate** | `/calibrate.html` | One page, five steps, auto-saved: **1. camera focus** (manual focus + live sharpness), **2. lens correction** (optional Zhang chessboard calibration), **3. paper corners** (4-corner projection mapping with loupe; printable 1:1 registration sheet, 2 per US Letter), **4. ink colors** (re-sample red human / blue plotter ink when lighting changes), **5. arm position** (closed-loop: the plotter draws 9 dots inside a 20% padding, the camera finds them, and an affine arm mapping is fitted so camera space and arm motion overlap; VERIFY reports the remaining error in mm; optional G31 pen height). |
+| **03 Calibrate** | `/calibrate.html` | One page, five steps, auto-saved: **1. camera focus** (manual focus + live sharpness), **2. lens correction** (optional Zhang chessboard calibration), **3. paper corners** (4-corner projection mapping with loupe; printable 1:1 registration sheet, 2 per US Letter), **4. ink colors** (re-sample blue human / red plotter ink when lighting changes), **5. arm position** (manual: the arm stops above each of 9 crosshairs printed on the registration sheet inside a 20% padding; you lower/raise the pen and click where it touched on the rectified camera view; an affine arm mapping is fitted so camera space and arm motion overlap; VERIFY repeats at 4 points and reports the error in mm; optional G31 pen height). |
 
 ---
 
@@ -96,6 +96,6 @@ plotter-alive/
    1. **Camera focus**: pick the webcam, turn on MANUAL focus and maximize SHARPNESS.
    2. **Lens (optional)**: only if paper edges look bowed — print the chessboard, capture 3+ tilted poses, SOLVE.
    3. **Paper corners**: print the registration sheet at 100%, fix it under the plotter, CLICK 4 CORNERS of the 60×90 mm rectangle.
-   4. **Ink colors**: check red = human, blue = plotter in the INK view; re-sample when the lighting changes.
-   5. **Arm position**: connect the Line-us (blue pen), CALIBRATE (9 dots inside the 20% padding), then VERIFY (4 dots, reports camera-measured error; aim for ≤ 0.5 mm).
+   4. **Ink colors**: check blue = human, red = plotter in the INK view; re-sample when the lighting changes.
+   5. **Arm position**: connect the Line-us, CALIBRATE: at each of the 9 printed crosshairs press PEN DOWN / PEN UP and click where the pen touched; then VERIFY at 4 points (aim for ≤ 0.5 mm).
 3. **Run Live (`01 STUDIO`)**: Select your webcam, set `ROBOT = WEBSOCKET`, connect to `ws://line-us.local`, choose Workload 1/2/3, and click **START**.

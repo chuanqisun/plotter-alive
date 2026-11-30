@@ -30,14 +30,13 @@ export interface InkColorRefs {
 }
 
 /**
- * Defaults measured on the Logitech C930e rig (white paper, red human marker, blue plotter pen).
- * Hues are the centers of the measured ink hue spread (incl. thin strokes): red -14..+1 deg -> -6.7,
- * blue 221..238 deg -> 234; the kernel accepts +-14 deg. Skin sits +17..+22 deg (orange side), so
- * >= 24 deg from the red reference. Paper / gray pencil / black arm / white clamp fail saturation.
+ * Defaults measured on the Logitech C930e rig (white paper): BLUE human marker, RED plotter pen.
+ * Hues are the centres of the measured ink hue spreads: blue 221..238 deg -> 234, red -14..+1 deg -> -6.7;
+ * the kernel accepts +-14 deg. Paper / gray pencil / black arm / white clamp fail the saturation gate.
  */
 export const DEFAULT_INK_COLORS: InkColorRefs = {
-  human: [140, 5, 20],
-  plotter: [5, 20, 85],
+  human: [5, 20, 85],
+  plotter: [140, 5, 20],
 };
 
 /**
@@ -49,22 +48,32 @@ export function hueVector([r, g, b]: RGB): [number, number] {
 }
 
 /**
- * A pixel is "colored" (ink candidate) when chroma/max > SAT_THRESH/256 (~0.31) and chroma >= 20.
- * Measured: paper chroma <= 9 and sat < 0.08, faint old pink lines sat 0.26, thin strokes sat 0.35-0.45.
+ * A pixel is "colored" (ink candidate) when chroma/max > SAT_THRESH/256 (~0.45) and chroma >= 20.
+ * Measured on a 15 s live recording (hand, blue-tipped pen and shadows moving over the sheet):
+ * real blue ink saturation p5 0.47 / median 0.92; shadows and blurred pen edges median 0.38 (p25 0.33).
+ * Paper < 0.08.
  */
-export const SAT_THRESH = 80;
+export const SAT_THRESH = 115;
 
 /**
- * Solid frames an ink color must be seen at a pixel before it latches permanently (~0.25-0.3 s).
- * Flickering pixels (thin strokes) latch more slowly but still latch if seen in > 1/3 of frames.
+ * Seconds an ink color must be (mostly) present at a pixel before it latches permanently. On the same
+ * recording, 2 s rejected every transient (hand, pen tip, shadows: 78 px latched at the old ~0.27 s)
+ * while still latching all real ink, including a blob the hand covered ~40% of the time.
  */
+export const DEFAULT_LATCH_SECONDS = 2;
+/** @deprecated frame-count latch; prefer latchSeconds. */
 export const DEFAULT_PERSIST_FRAMES = 8;
 
 export interface CVProcessOptions {
   workload: WorkloadId;
   /** Ink reference colors (default DEFAULT_INK_COLORS). */
   inkColors?: InkColorRefs;
-  /** Consecutive frames before ink latches (default DEFAULT_PERSIST_FRAMES). */
+  /**
+   * Seconds of (mostly) continuous presence before ink latches permanently (default DEFAULT_LATCH_SECONDS).
+   * Converted to frames from the measured process() call rate, so it is independent of the page's frame rate.
+   */
+  latchSeconds?: number;
+  /** Explicit latch length in frames (overrides latchSeconds; used by tests). */
   persistFrames?: number;
   /** 3x3 opening on the human ink mask (removes specks, but also strokes < 3 px wide). Default false. */
   denoise?: boolean;
@@ -119,7 +128,9 @@ interface WatSimdExports {
   ): number;
 }
 
-const WHITE_SENTINEL_OFFSET = 0x12c000;
+/** Largest camera frame the kernel's CAM_RGBA buffer holds. */
+export const MAX_CAM_W = 1280;
+export const MAX_CAM_H = 720;
 
 export class WatSimdCVEngine {
   public ready = false;
@@ -129,6 +140,13 @@ export class WatSimdCVEngine {
 
   private exports: WatSimdExports | null = null;
   private lutKey = '';
+  private lastCallMs = 0;
+  private callDtMs = 1000 / 30; // smoothed time between process() calls
+
+  /** Measured process() call rate (Hz). */
+  get callRateHz(): number {
+    return 1000 / this.callDtMs;
+  }
 
   async initFromUrl(url = '/cv_hand_simd.wasm'): Promise<void> {
     const resp = await fetch(url);
@@ -196,6 +214,9 @@ export class WatSimdCVEngine {
     };
 
     const lutView = new Uint32Array(ex.memory.buffer, ex.ptr_lut_offsets(), w * h);
+    // LUT entries are absolute byte addresses into CAM_RGBA; the white sentinel follows the max frame
+    const camBase = ex.ptr_cam_rgba();
+    const sentinel = camBase + MAX_CAM_W * MAX_CAM_H * 4;
     const maxX = camW - 1;
     const maxY = camH - 1;
 
@@ -209,9 +230,9 @@ export class WatSimdCVEngine {
         const ix = Math.round(sx);
         const iy = Math.round(sy);
         if (ix >= 0 && iy >= 0 && ix <= maxX && iy <= maxY) {
-          lutView[row + x] = (iy * camW + ix) << 2;
+          lutView[row + x] = camBase + ((iy * camW + ix) << 2);
         } else {
-          lutView[row + x] = WHITE_SENTINEL_OFFSET;
+          lutView[row + x] = sentinel;
         }
       }
     }
@@ -233,6 +254,7 @@ export class WatSimdCVEngine {
     const n = w * h;
     const mem = ex.memory.buffer;
 
+    if (camW * camH > MAX_CAM_W * MAX_CAM_H) throw new Error(`Camera frame ${camW}x${camH} exceeds ${MAX_CAM_W}x${MAX_CAM_H}`);
     const camView = new Uint8Array(mem, ex.ptr_cam_rgba(), camW * camH * 4);
     const hardView = new Uint8Array(mem, ex.ptr_hardened_mask(), n);
 
@@ -248,6 +270,11 @@ export class WatSimdCVEngine {
     }
 
     const t0 = performance.now();
+    if (this.lastCallMs) {
+      const dt = Math.min(500, Math.max(1, t0 - this.lastCallMs));
+      this.callDtMs += (dt - this.callDtMs) * 0.1;
+    }
+    this.lastCallMs = t0;
     camView.set(camRgba);
     if (opts.workload === 1) {
       if (hardenedMaskU8) hardView.set(hardenedMaskU8); else hardView.fill(0);
@@ -262,8 +289,9 @@ export class WatSimdCVEngine {
       ...hueVector(ink.human),
       ...hueVector(ink.plotter),
       SAT_THRESH,
-      // Latch counter: +2 per frame the ink is seen, -1 per frame it is not; latches at 2 * persistFrames.
-      2 * Math.max(1, Math.min(127, Math.round(opts.persistFrames ?? DEFAULT_PERSIST_FRAMES))),
+      // Latch counter: +2 per frame the ink is seen, -1 per frame it is not; latches at 2 * latch frames
+      // (u8 counter: at most 127 frames, i.e. ~4 s at 30 Hz / ~2 s at 60 Hz).
+      2 * Math.max(1, Math.min(127, Math.round(opts.persistFrames ?? (opts.latchSeconds ?? DEFAULT_LATCH_SECONDS) * this.callRateHz))),
     );
     const t2 = performance.now();
 

@@ -32,7 +32,7 @@ function drawDisk(
   cxMm: number,
   cyMm: number,
   rMm: number,
-  rgb: [number, number, number] = [200, 30, 30], // red human ink
+  rgb: [number, number, number] = [10, 32, 144], // blue human ink
 ): void {
   const cx = cxMm * PX_PER_MM;
   const cy = cyMm * PX_PER_MM;

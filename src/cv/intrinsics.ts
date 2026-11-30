@@ -7,7 +7,7 @@
 //  - Exact 1:1 millimeter printable SVG calibration chessboard generator
 //  - Synthetic barrel-distorted chessboard renderer for hardware-free testing
 
-import { solveHomography, type HomographyMatrix } from './homography.ts';
+import { projectPoint, solveHomography, type HomographyMatrix } from './homography.ts';
 
 export interface CameraIntrinsics {
   width: number;
@@ -442,9 +442,15 @@ export function calibrateCameraZhang(
 }
 
 /**
- * Pure-TS Chessboard Inner-Corner Detector:
- * Detects X-junction saddle corners using a ring-correlation operator, refines to sub-pixel,
- * and orders corners onto a regular (innerCols x innerRows) lattice.
+ * Pure-TS chessboard inner-corner detector (stable enough for calibration at 360p..720p):
+ *   1. Blur + X-junction (saddle) ring response, ring radius scaled to the image size.
+ *   2. Gradient-based sub-pixel refinement (Foerstner / cornerSubPix): the corner is the point q that
+ *      minimises sum_p w(p) * (grad(p) . (p - q))^2 over a window — stable to ~0.05 px.
+ *   3. Grid growing from a seed corner using the local lattice step (robust to perspective); only an
+ *      exact innerCols x innerRows lattice is accepted, so duplicates / stray points cannot get in.
+ *   4. Deterministic ordering: row-major with rows along the long board axis, no mirror (right-handed
+ *      in image coordinates), corner 0 nearest the image top-left -> identities never swap.
+ *   5. Validation: all corners must fit a single homography.
  */
 export function detectChessboardCorners(
   rgba: Uint8Array | Uint8ClampedArray,
@@ -452,100 +458,219 @@ export function detectChessboardCorners(
   h: number,
   spec: BoardSpec = DEFAULT_BOARD_SPEC,
 ): Array<[number, number]> | null {
-  const gray = new Float32Array(w * h);
-  for (let i = 0; i < w * h; i++) {
-    const p = i * 4;
-    gray[i] = 0.299 * rgba[p] + 0.587 * rgba[p + 1] + 0.114 * rgba[p + 2];
+  const n = w * h;
+  const expected = spec.innerCols * spec.innerRows;
+
+  // 1a. Gray + separable [1 2 1]/4 blur (x2)
+  let g = new Float32Array(n);
+  for (let i = 0, p = 0; i < n; i++, p += 4) g[i] = 0.299 * rgba[p] + 0.587 * rgba[p + 1] + 0.114 * rgba[p + 2];
+  const tmp = new Float32Array(n);
+  for (let pass = 0; pass < 2; pass++) {
+    for (let y = 0; y < h; y++) {
+      const row = y * w;
+      tmp[row] = g[row];
+      tmp[row + w - 1] = g[row + w - 1];
+      for (let x = 1; x < w - 1; x++) tmp[row + x] = 0.25 * g[row + x - 1] + 0.5 * g[row + x] + 0.25 * g[row + x + 1];
+    }
+    const out = new Float32Array(n);
+    for (let x = 0; x < w; x++) { out[x] = tmp[x]; out[(h - 1) * w + x] = tmp[(h - 1) * w + x]; }
+    for (let y = 1; y < h - 1; y++) {
+      const row = y * w;
+      for (let x = 0; x < w; x++) out[row + x] = 0.25 * tmp[row - w + x] + 0.5 * tmp[row + x] + 0.25 * tmp[row + w + x];
+    }
+    g = out;
   }
 
-  // Saddle / X-junction corner response on a 4-pixel radius ring:
-  // At an ideal chessboard corner, opposite ring samples match while 90°-rotated pairs contrast strongly!
-  const resp = new Float32Array(w * h);
-  const r = 4;
-  const dirs: Array<[number, number]> = [
-    [r, 0], [r, r], [0, r], [-r, r],
-    [-r, 0], [-r, -r], [0, -r], [r, -r],
-  ];
-
+  // 1b. Saddle response on a ring of radius r: opposite samples agree, 90-degree pairs contrast
+  const r = Math.max(3, Math.round(Math.min(w, h) / 90));
+  const d = Math.round(r * 0.7071);
+  const o = [r, d * w + d, r * w, r * w - d, -r, -d * w - d, -r * w, -r * w + d];
+  const resp = new Float32Array(n);
   let maxResp = 0;
-  for (let y = r + 2; y < h - r - 2; y++) {
-    for (let x = r + 2; x < w - r - 2; x++) {
-      const s = dirs.map(([dx, dy]) => gray[(y + dy) * w + (x + dx)]);
-      // Check two orthogonal X-junction phases (0°/45°)
-      const a0 = (s[0] + s[4]) * 0.5;
-      const b0 = (s[2] + s[6]) * 0.5;
-      const a1 = (s[1] + s[5]) * 0.5;
-      const b1 = (s[3] + s[7]) * 0.5;
-
-      const diff0 = Math.abs(a0 - b0) - Math.abs(s[0] - s[4]) - Math.abs(s[2] - s[6]);
-      const diff1 = Math.abs(a1 - b1) - Math.abs(s[1] - s[5]) - Math.abs(s[3] - s[7]);
-      const score = Math.max(diff0, diff1);
-      if (score > 28) {
-        resp[y * w + x] = score;
-        if (score > maxResp) maxResp = score;
-      }
+  for (let y = r + 1; y < h - r - 1; y++) {
+    for (let x = r + 1; x < w - r - 1; x++) {
+      const i = y * w + x;
+      const s0 = g[i + o[0]], s1 = g[i + o[1]], s2 = g[i + o[2]], s3 = g[i + o[3]];
+      const s4 = g[i + o[4]], s5 = g[i + o[5]], s6 = g[i + o[6]], s7 = g[i + o[7]];
+      const v0 = Math.abs(s0 + s4 - s2 - s6) * 0.5 - Math.abs(s0 - s4) - Math.abs(s2 - s6);
+      const v1 = Math.abs(s1 + s5 - s3 - s7) * 0.5 - Math.abs(s1 - s5) - Math.abs(s3 - s7);
+      const v = v0 > v1 ? v0 : v1;
+      if (v > 0) { resp[i] = v; if (v > maxResp) maxResp = v; }
     }
   }
-  if (maxResp < 35) return null;
+  if (maxResp < 20) return null;
 
-  // Non-maximum suppression (radius 7 px) + quadratic sub-pixel refinement
-  const thr = maxResp * 0.32;
-  const rawPts: Array<{ x: number; y: number; s: number }> = [];
-  const nmsR = 7;
-  for (let y = nmsR; y < h - nmsR; y++) {
-    for (let x = nmsR; x < w - nmsR; x++) {
+  // 1c. Non-maximum suppression -> strongest candidates
+  const thr = maxResp * 0.2;
+  const nms = 2 * r;
+  let cands: Array<{ x: number; y: number; s: number }> = [];
+  for (let y = nms; y < h - nms; y++) {
+    for (let x = nms; x < w - nms; x++) {
       const v = resp[y * w + x];
       if (v < thr) continue;
       let isMax = true;
-      for (let dy = -nmsR; dy <= nmsR && isMax; dy++) {
-        for (let dx = -nmsR; dx <= nmsR; dx++) {
-          if (dx === 0 && dy === 0) continue;
-          if (resp[(y + dy) * w + (x + dx)] > v) { isMax = false; break; }
+      for (let dy = -nms; dy <= nms && isMax; dy++) {
+        const row = (y + dy) * w;
+        for (let dx = -nms; dx <= nms; dx++) {
+          const u = resp[row + x + dx];
+          if (u > v || (u === v && (dy < 0 || (dy === 0 && dx < 0)))) { isMax = false; break; }
         }
       }
-      if (isMax) {
-        const gx = resp[y * w + x + 1] - resp[y * w + x - 1];
-        const gy = resp[(y + 1) * w + x] - resp[(y - 1) * w + x];
-        const gxx = resp[y * w + x + 1] - 2 * v + resp[y * w + x - 1];
-        const gyy = resp[(y + 1) * w + x] - 2 * v + resp[(y - 1) * w + x];
-        const ox = Math.abs(gxx) > 1e-3 ? Math.max(-0.5, Math.min(0.5, -gx / (2 * gxx))) : 0;
-        const oy = Math.abs(gyy) > 1e-3 ? Math.max(-0.5, Math.min(0.5, -gy / (2 * gyy))) : 0;
-        rawPts.push({ x: x + ox, y: y + oy, s: v });
-      }
+      if (isMax) cands.push({ x, y, s: v });
     }
   }
+  if (cands.length < expected) return null;
+  cands.sort((a, b) => b.s - a.s);
+  cands = cands.slice(0, expected * 4);
 
-  const expected = spec.innerCols * spec.innerRows;
-  if (rawPts.length < expected) return null;
-
-  // Keep strongest `expected` corners and sort into (innerRows x innerCols) row-major grid
-  rawPts.sort((a, b) => b.s - a.s);
-  const top = rawPts.slice(0, expected);
-
-  // Principal axis alignment via 2x2 covariance so tilted boards sort cleanly into rows/cols
-  let mx = 0, my = 0;
-  for (const p of top) { mx += p.x; my += p.y; }
-  mx /= expected; my /= expected;
-  let cxx = 0, cxy = 0, cyy = 0;
-  for (const p of top) {
-    const dx = p.x - mx, dy = p.y - my;
-    cxx += dx * dx; cxy += dx * dy; cyy += dy * dy;
+  // 2. Gradient-based sub-pixel refinement
+  const win = Math.round(r * 1.5);
+  const sigma2 = 2 * (win * 0.6) ** 2;
+  const refined: Array<{ x: number; y: number; s: number }> = [];
+  for (const c of cands) {
+    let qx = c.x, qy = c.y;
+    let ok = true;
+    for (let it = 0; it < 10; it++) {
+      const cx = Math.round(qx), cy = Math.round(qy);
+      if (cx - win - 1 < 0 || cy - win - 1 < 0 || cx + win + 1 >= w || cy + win + 1 >= h) { ok = false; break; }
+      let a11 = 0, a12 = 0, a22 = 0, b1 = 0, b2 = 0;
+      for (let dy = -win; dy <= win; dy++) {
+        for (let dx = -win; dx <= win; dx++) {
+          const px = cx + dx, py = cy + dy, i = py * w + px;
+          const gx = (g[i + 1] - g[i - 1]) * 0.5;
+          const gy = (g[i + w] - g[i - w]) * 0.5;
+          const wt = Math.exp(-(dx * dx + dy * dy) / sigma2);
+          const gxx = wt * gx * gx, gxy = wt * gx * gy, gyy = wt * gy * gy;
+          a11 += gxx; a12 += gxy; a22 += gyy;
+          b1 += gxx * px + gxy * py;
+          b2 += gxy * px + gyy * py;
+        }
+      }
+      const det = a11 * a22 - a12 * a12;
+      if (det < 1e-6) { ok = false; break; }
+      const nx = (a22 * b1 - a12 * b2) / det;
+      const ny = (a11 * b2 - a12 * b1) / det;
+      const step = Math.hypot(nx - qx, ny - qy);
+      qx = nx; qy = ny;
+      if (step < 0.005) break;
+    }
+    if (ok && Math.hypot(qx - c.x, qy - c.y) <= r) refined.push({ x: qx, y: qy, s: c.s });
   }
-  const angle = 0.5 * Math.atan2(2 * cxy, cxx - cyy);
-  const ca = Math.cos(-angle), sa = Math.sin(-angle);
-  const projected = top.map((p) => ({
-    orig: p,
-    u: (p.x - mx) * ca - (p.y - my) * sa,
-    v: (p.x - mx) * sa + (p.y - my) * ca,
-  }));
+  // Merge duplicates (two maxima converging onto one corner)
+  const pts: Array<{ x: number; y: number; s: number }> = [];
+  for (const c of refined) {
+    if (!pts.some((p) => Math.hypot(p.x - c.x, p.y - c.y) < r)) pts.push(c);
+  }
+  if (pts.length < expected) return null;
 
-  // Group into `innerRows` rows by ascending `v`, then sort each row by ascending `u`
-  projected.sort((a, b) => a.v - b.v);
-  const ordered: Array<[number, number]> = [];
-  for (let rIdx = 0; rIdx < spec.innerRows; rIdx++) {
-    const row = projected.slice(rIdx * spec.innerCols, (rIdx + 1) * spec.innerCols);
-    row.sort((a, b) => a.u - b.u);
-    for (const item of row) ordered.push([item.orig.x, item.orig.y]);
+  // 3. Grid growing
+  const nearest = (x: number, y: number, maxD: number, used: Set<number>): number => {
+    let best = -1, bd = maxD;
+    for (let k = 0; k < pts.length; k++) {
+      if (used.has(k)) continue;
+      const dd = Math.hypot(pts[k].x - x, pts[k].y - y);
+      if (dd < bd) { bd = dd; best = k; }
+    }
+    return best;
+  };
+  const tryGrow = (seed: number): Map<string, number> | null => {
+    const S = pts[seed];
+    const byDist = pts.map((p, k) => ({ k, d: Math.hypot(p.x - S.x, p.y - S.y) }))
+      .filter((e) => e.k !== seed).sort((a, b) => a.d - b.d);
+    if (byDist.length < 2) return null;
+    const n1 = pts[byDist[0].k];
+    const e1 = [n1.x - S.x, n1.y - S.y];
+    const l1 = Math.hypot(e1[0], e1[1]);
+    let e2: number[] | null = null;
+    for (const e of byDist.slice(1, 8)) {
+      const v = [pts[e.k].x - S.x, pts[e.k].y - S.y];
+      const cos = Math.abs(v[0] * e1[0] + v[1] * e1[1]) / (l1 * Math.hypot(v[0], v[1]));
+      if (cos < 0.5 && e.d < l1 * 2) { e2 = v; break; }
+    }
+    if (!e2) return null;
+    const grid = new Map<string, number>([['0,0', seed]]);
+    const used = new Set<number>([seed]);
+    const at = (i: number, j: number) => { const k = grid.get(`${i},${j}`); return k === undefined ? null : pts[k]; };
+    const queue: Array<[number, number]> = [[0, 0]];
+    while (queue.length) {
+      const [i, j] = queue.shift()!;
+      const P = at(i, j)!;
+      for (const [di, dj] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        if (grid.has(`${i + di},${j + dj}`)) continue;
+        // Local lattice step: from the opposite neighbour, else a parallel neighbouring edge, else the seed basis
+        let step: number[] | null = null;
+        const opp = at(i - di, j - dj);
+        if (opp) step = [P.x - opp.x, P.y - opp.y];
+        else {
+          for (const [si, sj] of di !== 0 ? [[0, 1], [0, -1]] : [[1, 0], [-1, 0]]) {
+            const a = at(i + si, j + sj), b = at(i + si + di, j + sj + dj);
+            if (a && b) { step = [b.x - a.x, b.y - a.y]; break; }
+          }
+        }
+        step ??= di !== 0 ? [e1[0] * di, e1[1] * di] : [e2[0] * dj, e2[1] * dj];
+        const len = Math.hypot(step[0], step[1]);
+        const k = nearest(P.x + step[0], P.y + step[1], len * 0.3, used);
+        if (k < 0) continue;
+        grid.set(`${i + di},${j + dj}`, k);
+        used.add(k);
+        queue.push([i + di, j + dj]);
+        if (grid.size > expected) return null;
+      }
+    }
+    return grid.size === expected ? grid : null;
+  };
+
+  let grid: Map<string, number> | null = null;
+  const seeds = pts.map((_, k) => k).slice(0, 12);
+  for (const sd of seeds) {
+    grid = tryGrow(sd);
+    if (grid) break;
+  }
+  if (!grid) return null;
+
+  // 4. Deterministic ordering
+  let imin = Infinity, imax = -Infinity, jmin = Infinity, jmax = -Infinity;
+  for (const key of grid.keys()) {
+    const [i, j] = key.split(',').map(Number);
+    imin = Math.min(imin, i); imax = Math.max(imax, i); jmin = Math.min(jmin, j); jmax = Math.max(jmax, j);
+  }
+  const ni = imax - imin + 1, nj = jmax - jmin + 1;
+  const cols = spec.innerCols, rows = spec.innerRows;
+  let swap: boolean;
+  if (ni === cols && nj === rows) swap = false;
+  else if (ni === rows && nj === cols) swap = true;
+  else return null;
+  const cell = new Array<[number, number]>(expected);
+  for (const [key, k] of grid) {
+    const [i, j] = key.split(',').map(Number);
+    const c = swap ? j - jmin : i - imin;
+    const rr = swap ? i - imin : j - jmin;
+    cell[rr * cols + c] = [pts[k].x, pts[k].y];
+  }
+  const P = (c: number, rr: number) => cell[rr * cols + c];
+  // No mirror: (col axis) x (row axis) must be positive in image coordinates (y down)
+  const u = [P(cols - 1, 0)[0] - P(0, 0)[0], P(cols - 1, 0)[1] - P(0, 0)[1]];
+  const v = [P(0, rows - 1)[0] - P(0, 0)[0], P(0, rows - 1)[1] - P(0, 0)[1]];
+  let ordered = cell;
+  if (u[0] * v[1] - u[1] * v[0] < 0) {
+    ordered = new Array(expected);
+    for (let rr = 0; rr < rows; rr++) for (let c = 0; c < cols; c++) ordered[rr * cols + c] = cell[(rows - 1 - rr) * cols + c];
+  }
+  // 180-degree ambiguity: corner 0 is the one nearer the image top-left
+  const first = ordered[0], last = ordered[expected - 1];
+  if (first[0] + first[1] > last[0] + last[1]) ordered = ordered.slice().reverse();
+
+  // 5. Validation against a single homography
+  try {
+    const H = solveHomographyLeastSquares(generateBoardObjectPoints(spec), ordered);
+    const objPts = generateBoardObjectPoints(spec);
+    const pitch = Math.hypot(ordered[1][0] - ordered[0][0], ordered[1][1] - ordered[0][1]);
+    for (let k = 0; k < expected; k++) {
+      const [px, py] = projectPoint(H, objPts[k][0], objPts[k][1]);
+      if (Math.hypot(px - ordered[k][0], py - ordered[k][1]) > pitch * 0.15) return null;
+    }
+  } catch {
+    return null;
   }
   return ordered;
 }

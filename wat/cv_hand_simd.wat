@@ -17,15 +17,15 @@
 ;; ============================================================================
 
 (module
-  ;; 215 pages = 14,090,240 bytes (~13.8 MB static zero-alloc layout)
-  (memory (export "memory") 215)
+  ;; 272 pages = 17,825,792 bytes (~17 MB static zero-alloc layout)
+  (memory (export "memory") 272)
 
-  ;; Sentinel white pixel (0xFFFFFFFF) at byte offset 0x12C000 (end of 640x480 CAM_RGBA)
-  ;; Allows branchless OOB gather in remap_lut_fast!
-  (data (i32.const 0x12C000) "\ff\ff\ff\ff")
+  ;; CAM_RGBA = 0xD30000 .. 0x10B4000 holds up to a 1280x720 RGBA camera frame.
+  ;; Sentinel white pixel (0xFFFFFFFF) right after it at 0x10B4000: branchless OOB gather in remap_lut_fast.
+  (data (i32.const 0x10B4000) "\ff\ff\ff\ff")
 
   ;; --- Exported static pointer accessors (64KB-aligned) ---
-  (func (export "ptr_cam_rgba")      (result i32) (i32.const 0x000000))
+  (func (export "ptr_cam_rgba")      (result i32) (i32.const 0xD30000))
   (func (export "ptr_warp_rgba")     (result i32) (i32.const 0x130000))
   (func (export "ptr_plotter_mask")  (result i32) (i32.const 0x2F0000))
   (func (export "ptr_hardened_mask") (result i32) (i32.const 0x350000))
@@ -59,8 +59,8 @@
 
   ;; --------------------------------------------------------------------------
   ;; build_homography_lut(src_w, src_h, dst_w, dst_h, h0..h8)
-  ;; Precomputes exact byte offset into CAM_RGBA for each rectified paper pixel.
-  ;; Out-of-bounds pixels point to sentinel 0x12C000 (white), making remap branchless!
+  ;; Precomputes the absolute byte address in CAM_RGBA for each rectified paper pixel.
+  ;; Out-of-bounds pixels point to sentinel 0x10B4000 (white), making remap branchless!
   ;; --------------------------------------------------------------------------
   (func (export "build_homography_lut")
     (param $sw i32) (param $sh i32) (param $dw i32) (param $dh i32)
@@ -102,13 +102,14 @@
             (local.set $iy (i32.trunc_f32_u (f32.add (local.get $sy) (f32.const 0.5))))
             (if (i32.ge_u (local.get $ix) (local.get $sw)) (then (local.set $ix (i32.sub (local.get $sw) (i32.const 1)))))
             (if (i32.ge_u (local.get $iy) (local.get $sh)) (then (local.set $iy (i32.sub (local.get $sh) (i32.const 1)))))
-            ;; Store pre-shifted byte offset: (iy * sw + ix) << 2
+            ;; Store absolute byte address: CAM_RGBA + ((iy * sw + ix) << 2)
             (i32.store (local.get $lut_ptr)
-              (i32.shl (i32.add (i32.mul (local.get $iy) (local.get $sw)) (local.get $ix)) (i32.const 2)))
+              (i32.add (i32.const 0xD30000)
+                (i32.shl (i32.add (i32.mul (local.get $iy) (local.get $sw)) (local.get $ix)) (i32.const 2))))
           )
           (else
             ;; Sentinel white pixel byte offset
-            (i32.store (local.get $lut_ptr) (i32.const 0x12C000))
+            (i32.store (local.get $lut_ptr) (i32.const 0x10B4000))
           )
         )
 
@@ -960,7 +961,7 @@
       (if (local.get $g)
         (then
           (if (i32.eq (local.get $g) (i32.const 1))
-            (then (i32.store (local.get $vbase) (i32.const 0xFF3C3CE6))) ;; Human ink red RGBA(230,60,60,255)
+            (then (i32.store (local.get $vbase) (i32.const 0xFFE65A28))) ;; Human ink blue RGBA(40,90,230,255)
             (else
               (if (i32.eq (local.get $g) (i32.const 2))
                 (then (i32.store (local.get $vbase) (i32.const 0xFF0B9EF5))) ;; Amber RGBA(245,158,11,255)
@@ -971,7 +972,7 @@
         )
         (else
           (if (i32.load8_u offset=0x2F0000 (local.get $i))
-            (then (i32.store (local.get $vbase) (i32.const 0xFFE65A28))) ;; Plotter ink blue RGBA(40,90,230,255)
+            (then (i32.store (local.get $vbase) (i32.const 0xFF3C3CE6))) ;; Plotter ink red RGBA(230,60,60,255)
             (else
               (local.set $d (i32.load16_u offset=0x590000 (i32.shl (local.get $i) (i32.const 1))))
               (if (i32.lt_u (local.get $d) (i32.const 36))

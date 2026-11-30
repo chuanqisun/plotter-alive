@@ -1,9 +1,10 @@
-// Camera-closed-loop arm calibration.
+// Manual-touchdown arm calibration.
 //
-// The plotter draws small dots at known machine positions; the camera (already rectified to paper mm
-// by the homography + optional intrinsics) finds them; a least-squares affine fit then maps camera
-// paper mm -> machine mm, so camera space and arm motion space overlap. All calibration points stay
-// inside a 20% padding because drawing near the paper edges is intrinsically inaccurate.
+// The arm is sent (pen up) to each target; the user lowers/raises the pen, looks where it touched and
+// clicks that spot on the camera's rectified paper view (paper mm, after homography + optional
+// intrinsics). No automatic CV detection. A least-squares affine fit then maps those paper mm -> the
+// machine mm the arm was sent to, so camera space and arm motion space overlap. All points stay inside
+// a 20% padding because drawing near the paper edges is intrinsically inaccurate.
 
 import { PAPER_H_MM, PAPER_W_MM, type ArmAffine, type Point2D } from './kinematics.ts';
 
@@ -25,7 +26,7 @@ function grid(fractions: number[]): Point2D[] {
   return pts;
 }
 
-/** 3x3 fit targets spanning the padded region (corners, edge midpoints, center). */
+/** 3x3 fit targets spanning the padded region (printed as crosshairs on the registration sheet). */
 export function calibrationTargets(): Point2D[] {
   return grid([0, 0.5, 1]);
 }
@@ -33,97 +34,6 @@ export function calibrationTargets(): Point2D[] {
 /** 2x2 verification targets, deliberately different from the fit targets. */
 export function verificationTargets(): Point2D[] {
   return grid([0.25, 0.75]);
-}
-
-/** Paper-mm polyline (pen down) that draws a small filled-ish dot: two concentric circles. */
-export function dotStroke(center: Point2D, radiusMm = 1.0): Point2D[] {
-  const pts: Point2D[] = [];
-  for (const r of [radiusMm, radiusMm * 0.5]) {
-    for (let i = 0; i <= 10; i++) {
-      const a = (i / 10) * Math.PI * 2;
-      pts.push({ x: center.x + Math.cos(a) * r, y: center.y + Math.sin(a) * r });
-    }
-  }
-  pts.push({ ...center });
-  return pts;
-}
-
-export interface Blob {
-  x: number; // paper mm
-  y: number; // paper mm
-  areaPx: number;
-}
-
-/**
- * Connected blobs (4-connected) of NEW ink: pixels set in `mask` but not in `baseline`.
- * Returns centroids in paper mm. `pxPerMm` = raster width / 60.
- */
-export function findNewInkBlobs(
-  mask: ArrayLike<number>,
-  baseline: ArrayLike<number>,
-  w: number,
-  h: number,
-  pxPerMm: number,
-  minAreaPx = 4,
-): Blob[] {
-  const n = w * h;
-  const seen = new Uint8Array(n);
-  const stack: number[] = [];
-  const blobs: Blob[] = [];
-  for (let i = 0; i < n; i++) {
-    if (seen[i] || !mask[i] || baseline[i]) continue;
-    let sx = 0, sy = 0, cnt = 0;
-    seen[i] = 1;
-    stack.push(i);
-    while (stack.length) {
-      const k = stack.pop()!;
-      const x = k % w, y = (k - x) / w;
-      sx += x; sy += y; cnt++;
-      const nb = [x > 0 ? k - 1 : -1, x < w - 1 ? k + 1 : -1, y > 0 ? k - w : -1, y < h - 1 ? k + w : -1];
-      for (const j of nb) {
-        if (j >= 0 && !seen[j] && mask[j] && !baseline[j]) { seen[j] = 1; stack.push(j); }
-      }
-    }
-    if (cnt >= minAreaPx) blobs.push({ x: (sx / cnt + 0.5) / pxPerMm, y: (sy / cnt + 0.5) / pxPerMm, areaPx: cnt });
-  }
-  return blobs;
-}
-
-/**
- * Assigns detected blobs to expected target positions. A common offset (the arm may be several mm
- * off before calibration) is estimated from all blobs first, then each target takes the nearest
- * unused blob within `maxDistMm` of its shifted position. Returns null for targets with no match.
- */
-export function matchBlobsToTargets(blobs: Blob[], targets: Point2D[], maxDistMm = 8): Array<Point2D | null> {
-  if (blobs.length === 0) return targets.map(() => null);
-  // Offset estimate: median of each target's nearest-blob displacement (robust to missing dots)
-  const dxs: number[] = [];
-  const dys: number[] = [];
-  for (const t of targets) {
-    let best: Blob | null = null;
-    let bd = Infinity;
-    for (const b of blobs) {
-      const d = Math.hypot(b.x - t.x, b.y - t.y);
-      if (d < bd) { bd = d; best = b; }
-    }
-    if (best && bd < maxDistMm * 2) { dxs.push(best.x - t.x); dys.push(best.y - t.y); }
-  }
-  const med = (v: number[]) => (v.length ? [...v].sort((a, b) => a - b)[v.length >> 1] : 0);
-  const ox = med(dxs), oy = med(dys);
-
-  const used = new Set<Blob>();
-  return targets.map((t) => {
-    let best: Blob | null = null;
-    let bd = maxDistMm;
-    for (const b of blobs) {
-      if (used.has(b)) continue;
-      const d = Math.hypot(b.x - (t.x + ox), b.y - (t.y + oy));
-      if (d < bd) { bd = d; best = b; }
-    }
-    if (!best) return null;
-    used.add(best);
-    return { x: best.x, y: best.y };
-  });
 }
 
 export interface AffineFit {
