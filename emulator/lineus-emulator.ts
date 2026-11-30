@@ -186,7 +186,21 @@ export class LineUsEmulatorServer {
       return;
     }
 
-    if (cmd.code === 'M550' || cmd.code === 'M374') {
+    if (cmd.code === 'M114') {
+      replyFn(`ok X:${Math.round(this.xMm * 20)} Y:${Math.round(this.yMm * 20)} Z:${this.z}`);
+      return;
+    }
+
+    if (cmd.code === 'G94') {
+      if (cmd.s !== undefined) {
+        // Map G94 S (1..30, default 5) to proportional simulated draw speed
+        this.drawSpeedMmS = Math.max(12, Math.min(180, cmd.s * 11));
+      }
+      replyFn(`ok X:${Math.round(this.xMm * 20)} Y:${Math.round(this.yMm * 20)} Z:${this.z}`);
+      return;
+    }
+
+    if (cmd.code === 'M291' || cmd.code === 'M550' || cmd.code === 'M374') {
       replyFn('ok');
       return;
     }

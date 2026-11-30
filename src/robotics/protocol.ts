@@ -19,10 +19,12 @@ export interface HelloInfo {
 }
 
 export interface GCodeCommand {
-  code: 'G01' | 'G28' | 'M550' | 'M374' | 'UNKNOWN';
+  code: 'G01' | 'G28' | 'G94' | 'M114' | 'M291' | 'M550' | 'M374' | 'UNKNOWN';
   x?: number; // machine units
   y?: number; // machine units
   z?: number; // 0 (down) .. 1000 (up)
+  s?: number; // G94 draw step (1..30) or M291 mode
+  p?: number; // G94 pen-up travel step (1..30)
   raw: string;
 }
 
@@ -45,6 +47,34 @@ export function formatG01Mm(xMm: number, yMm: number, z: number): string {
 
 export function formatG28(): string {
   return 'G28';
+}
+
+/** G94: Set drawing interpolation step size (S: pen-down 1..30, P: pen-up travel 1..30). */
+export function formatG94(drawStep: number, travelStep = 25): string {
+  const s = Math.max(1, Math.min(30, Math.round(drawStep)));
+  const p = Math.max(1, Math.min(30, Math.round(travelStep)));
+  return `G94 S${s} P${p}`;
+}
+
+/** M114: Query current physical arm position (also serves as heartbeat). */
+export function formatM114(): string {
+  return 'M114';
+}
+
+/** M291: Enable (S1) or disable (S2) automatic arm wave gestures. */
+export function formatM291(enableGestures: boolean): string {
+  return enableGestures ? 'M291 S1' : 'M291 S2';
+}
+
+/** Parse X/Y/Z machine units from an `ok X:... Y:... Z:...` reply (e.g. M114 or G01). */
+export function parsePositionReply(rawLine: string): { xUnits: number; yUnits: number; z: number } | null {
+  const r = parseReply(rawLine);
+  if (r.kind !== 'ok') return null;
+  const x = Number(r.fields.X);
+  const y = Number(r.fields.Y);
+  const z = Number(r.fields.Z);
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) return null;
+  return { xUnits: x, yUnits: y, z };
 }
 
 /** Parse key:value or key:"quoted value" pairs from Line-us responses. */
@@ -116,6 +146,20 @@ export function parseGCode(rawLine: string): GCodeCommand {
     return cmd;
   }
 
+  if (head === 'G94') {
+    const cmd: GCodeCommand = { code: 'G94', raw: cleaned };
+    for (let i = 1; i < tokens.length; i++) {
+      const axis = tokens[i][0]?.toUpperCase();
+      const val = Number(tokens[i].slice(1));
+      if (!Number.isFinite(val)) continue;
+      if (axis === 'S') cmd.s = Math.max(1, Math.min(30, Math.round(val)));
+      else if (axis === 'P') cmd.p = Math.max(1, Math.min(30, Math.round(val)));
+    }
+    return cmd;
+  }
+
+  if (head === 'M114') return { code: 'M114', raw: cleaned };
+  if (head === 'M291') return { code: 'M291', raw: cleaned };
   if (head === 'M550') return { code: 'M550', raw: cleaned };
   if (head === 'M374') return { code: 'M374', raw: cleaned };
   return { code: 'UNKNOWN', raw: cleaned };

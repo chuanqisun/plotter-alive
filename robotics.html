@@ -14,7 +14,7 @@
       <input id="inpUrl" type="text" value="ws://localhost:1338" style="width:190px;" />
     </label>
     <button id="btnEmu">LOCAL EMULATOR (:1338)</button>
-    <button id="btnReal">REAL BRIDGE (:1339)</button>
+    <button id="btnFindReal">FIND REAL LINE-US</button>
     <button id="btnConnect">CONNECT</button>
     <button id="btnDisconnect" disabled>DISCONNECT</button>
     <button id="btnHome" disabled>HOME (G28)</button>
@@ -25,9 +25,39 @@
   <div class="grid">
     <!-- Left: Interactive Real-Time Click-to-Jog Pad + Pattern Preview -->
     <div class="panel">
-      <div class="panel-title">INTERACTIVE 60x90mm JOG PAD (CLICK/DRAG TO MOVE ROBOT LIVE)</div>
-      <canvas id="jogCanvas" width="320" height="420" style="cursor:crosshair;"></canvas>
+      <div class="panel-title">INTERACTIVE 60x90mm DRAWING PAD (BLUE = QUEUED, BLACK = PLOTTED)</div>
+      <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap; margin-bottom:6px;">
+        <label>PRECISION:
+          <select id="selZoom">
+            <option value="1" selected>1x FULL (60x90mm)</option>
+            <option value="2">2x FINE (30x45mm)</option>
+            <option value="4">4x MICRO (15x22.5mm)</option>
+            <option value="8">8x ULTRA (7.5x11.2mm)</option>
+          </select>
+        </label>
+        <label>SPEED (G94):
+          <select id="selSpeed">
+            <option value="3">FINE (S3/P20)</option>
+            <option value="6">SMOOTH (S6/P25)</option>
+            <option value="10" selected>FAST (S10/P25)</option>
+            <option value="18">MAX (S18/P30)</option>
+          </select>
+        </label>
+        <label style="display:inline-flex; align-items:center; gap:3px;">
+          <input id="chkNoGestures" type="checkbox" checked /> NO GESTURES
+        </label>
+      </div>
+      <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap; margin-bottom:6px;">
+        <button id="btnPausePlot">PAUSE PLOT</button>
+        <button id="btnClearQueue">CLEAR QUEUE</button>
+        <button id="btnCenterArm">CENTER ON ARM</button>
+        <button id="btnResetView">RESET VIEW</button>
+        <button id="btnClearTrail">CLEAR CANVAS</button>
+        <span id="queueStatus" class="muted">Queued: 0 | Plotted: 0</span>
+      </div>
+      <canvas id="jogCanvas" width="480" height="680" style="cursor:crosshair;"></canvas>
       <div id="jogCoords" class="muted" style="margin-top:4px;">Cursor: -- | Arm: HOME (1000, 1000, Z1000)</div>
+      <div class="muted" style="margin-top:2px;">Tip: Hold left mouse to draw (blue=queued, black=plotted); wheel to zoom; Shift+drag or right-drag to pan.</div>
     </div>
 
     <!-- Middle: Automated Integration Routines & RTT Probe -->

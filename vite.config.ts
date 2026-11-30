@@ -1,7 +1,34 @@
-import { defineConfig } from 'vite';
+import { defineConfig, type Plugin } from 'vite';
 import { resolve } from 'node:path';
+import { discoverLineUsDevices } from './scripts/lineus-discover.ts';
+
+function lineUsDiscoveryPlugin(): Plugin {
+  return {
+    name: 'lineus-discovery-api',
+    configureServer(server) {
+      server.middlewares.use('/api/discover-lineus', async (_req, res) => {
+        res.setHeader('Content-Type', 'application/json');
+        try {
+          const found = await discoverLineUsDevices(1337);
+          const devices = found.map((d) => ({
+            host: d.host,
+            wsUrl: `ws://${d.host}`,
+            name: d.hello.name,
+            version: d.hello.version,
+            serial: d.hello.serial,
+          }));
+          res.end(JSON.stringify({ devices }));
+        } catch (err) {
+          res.statusCode = 500;
+          res.end(JSON.stringify({ devices: [], error: (err as Error).message }));
+        }
+      });
+    },
+  };
+}
 
 export default defineConfig({
+  plugins: [lineUsDiscoveryPlugin()],
   server: {
     host: '0.0.0.0',
     port: 5173,

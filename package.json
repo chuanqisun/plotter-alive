@@ -11,8 +11,8 @@
     "preview": "vite preview",
     "test": "vitest run",
     "test:watch": "vitest",
-    "dev:emulator": "npx tsx emulator/lineus-emulator.ts",
-    "dev:bridge": "npx tsx scripts/lineus-bridge.ts"
+    "dev:emulator": "tsx emulator/lineus-emulator.ts",
+    "discover": "tsx scripts/lineus-discover.ts"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",

@@ -1,4 +1,3 @@
-#!/usr/bin/env npx tsx
 // Robust Line-us LAN discovery:
 // 1. Enumerates active wireless IPv4 subnets (falling back to any non-internal IPv4 subnet).
 // 2. Concurrent TCP port-1337 scan (inspired by ref/scan/net/port-scan.js).
