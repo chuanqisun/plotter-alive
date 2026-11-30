@@ -19,7 +19,7 @@ export interface HelloInfo {
 }
 
 export interface GCodeCommand {
-  code: 'G01' | 'G28' | 'G94' | 'M114' | 'M291' | 'M550' | 'M374' | 'UNKNOWN';
+  code: 'G01' | 'G28' | 'G31' | 'G94' | 'M114' | 'M291' | 'M550' | 'M374' | 'UNKNOWN';
   x?: number; // machine units
   y?: number; // machine units
   z?: number; // 0 (down) .. 1000 (up)
@@ -47,6 +47,17 @@ export function formatG01Mm(xMm: number, yMm: number, z: number): string {
 
 export function formatG28(): string {
   return 'G28';
+}
+
+/** G31: Z-plane bed leveling (TopLeft;TopRight;BottomRight;BottomLeft). Default on new Line-us: 0;100;300;200. */
+export function formatG31(tl: number, tr: number, br: number, bl: number): string {
+  const clamp = (v: number) => Math.max(0, Math.min(500, Math.round(v)));
+  return `G31 S${clamp(tl)};${clamp(tr)};${clamp(br)};${clamp(bl)}`;
+}
+
+/** G31 Sclear: Clear custom Z-plane leveling calibration. */
+export function formatG31Clear(): string {
+  return 'G31 Sclear';
 }
 
 /** G94: Set drawing interpolation step size (S: pen-down 1..30, P: pen-up travel 1..30). */
@@ -158,6 +169,7 @@ export function parseGCode(rawLine: string): GCodeCommand {
     return cmd;
   }
 
+  if (head === 'G31') return { code: 'G31', raw: cleaned };
   if (head === 'M114') return { code: 'M114', raw: cleaned };
   if (head === 'M291') return { code: 'M291', raw: cleaned };
   if (head === 'M550') return { code: 'M550', raw: cleaned };

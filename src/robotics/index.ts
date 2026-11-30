@@ -4,3 +4,4 @@ export * from './protocol.ts';
 export * from './hardware-twin.ts';
 export * from './transport.ts';
 export * from './patterns.ts';
+export * from './drawing-engine.ts';

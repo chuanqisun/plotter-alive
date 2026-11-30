@@ -200,7 +200,7 @@ export class LineUsEmulatorServer {
       return;
     }
 
-    if (cmd.code === 'M291' || cmd.code === 'M550' || cmd.code === 'M374') {
+    if (cmd.code === 'G31' || cmd.code === 'M291' || cmd.code === 'M550' || cmd.code === 'M374') {
       replyFn('ok');
       return;
     }

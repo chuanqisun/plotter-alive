@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>05 ROBOTICS // plotter-alive</title>
+  <title>06 ROBOTICS // plotter-alive</title>
   <link rel="stylesheet" href="/src/styles/minimal.css" />
 </head>
 <body>
@@ -23,11 +23,11 @@
   </div>
 
   <div class="grid">
-    <!-- Left: Interactive Real-Time Click-to-Jog Pad + Pattern Preview -->
+    <!-- Left: Precision Drawing Pad -->
     <div class="panel">
-      <div class="panel-title">INTERACTIVE 60x90mm DRAWING PAD (BLUE = QUEUED, BLACK = PLOTTED)</div>
+      <div class="panel-title">DRAWING PAD (60x90mm — BLUE = QUEUED, BLACK = PLOTTED)</div>
       <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap; margin-bottom:6px;">
-        <label>PRECISION:
+        <label>ZOOM:
           <select id="selZoom">
             <option value="1" selected>1x FULL (60x90mm)</option>
             <option value="2">2x FINE (30x45mm)</option>
@@ -56,34 +56,48 @@
         <span id="queueStatus" class="muted">Queued: 0 | Plotted: 0</span>
       </div>
       <canvas id="jogCanvas" width="480" height="680" style="cursor:crosshair;"></canvas>
-      <div id="jogCoords" class="muted" style="margin-top:4px;">Cursor: -- | Arm: HOME (1000, 1000, Z1000)</div>
-      <div class="muted" style="margin-top:2px;">Tip: Hold left mouse to draw (blue=queued, black=plotted); wheel to zoom; Shift+drag or right-drag to pan.</div>
+      <div id="jogCoords" class="muted" style="margin-top:4px;">Cursor: -- | Hold left mouse to draw; wheel to zoom; Shift+drag or right-drag to pan.</div>
     </div>
 
-    <!-- Middle: Automated Integration Routines & RTT Probe -->
-    <div class="panel" style="width:410px;">
-      <div class="panel-title">HARDWARE VERIFICATION PATTERNS</div>
-      <div id="patternList" style="display:flex; flex-direction:column; gap:6px;"></div>
-
-      <div class="panel-title" style="margin-top:12px;">30x RTT &amp; DTIM SPIKE PROBE</div>
-      <div style="display:flex; gap:8px; align-items:center; margin-bottom:6px;">
-        <button id="btnPing" disabled>RUN 30x PROBE</button>
-        <span id="pingSummary" class="muted">Connect to run probe.</span>
+    <!-- Right: Boundary Trace, Z-Leveling (G31), and Wire Log -->
+    <div class="panel" style="flex:1; min-width:340px; max-width:460px;">
+      <div class="panel-title">BOUNDARY TRACE</div>
+      <div style="display:flex; gap:8px; align-items:center; margin-bottom:12px;">
+        <button id="btnBoundary" disabled>TRACE 60x90mm BOUNDARY</button>
+        <span class="muted">2mm inset + corner ticks + crosshair</span>
       </div>
-      <canvas id="rttCanvas" width="392" height="110"></canvas>
 
-      <div class="panel-title" style="margin-top:12px;">RAW G-CODE REPL</div>
-      <div style="display:flex; gap:6px;">
-        <input id="inpGcode" type="text" value="G01 X1200 Y0 Z1000" style="flex:1;" />
-        <button id="btnSend" disabled>SEND</button>
+      <div class="panel-title">Z-PLANE AUTO-LEVELING (G31)</div>
+      <div class="muted" style="margin-bottom:6px;">
+        Set corner Z heights (0..500). Click <strong>GO</strong> to test touch at each corner, then <strong>APPLY (G31)</strong> (auto-normalizes lowest corner to 0).
       </div>
-      <div id="safetyNote" class="muted" style="margin-top:4px;">Safety check: ready.</div>
-    </div>
+      <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px; margin-bottom:8px;">
+        <label style="display:flex; align-items:center; gap:4px;">
+          TL: <input id="lvlTL" type="number" min="0" max="500" step="10" value="0" style="width:64px;" />
+          <button class="btn-lvl-go" data-corner="TL" disabled>GO</button>
+        </label>
+        <label style="display:flex; align-items:center; gap:4px;">
+          TR: <input id="lvlTR" type="number" min="0" max="500" step="10" value="100" style="width:64px;" />
+          <button class="btn-lvl-go" data-corner="TR" disabled>GO</button>
+        </label>
+        <label style="display:flex; align-items:center; gap:4px;">
+          BL: <input id="lvlBL" type="number" min="0" max="500" step="10" value="200" style="width:64px;" />
+          <button class="btn-lvl-go" data-corner="BL" disabled>GO</button>
+        </label>
+        <label style="display:flex; align-items:center; gap:4px;">
+          BR: <input id="lvlBR" type="number" min="0" max="500" step="10" value="300" style="width:64px;" />
+          <button class="btn-lvl-go" data-corner="BR" disabled>GO</button>
+        </label>
+      </div>
+      <div style="display:flex; gap:6px; flex-wrap:wrap; margin-bottom:6px;">
+        <button id="btnLevelApply" disabled>APPLY (G31)</button>
+        <button id="btnLevelDefault" disabled>DEFAULT (0;100;300;200)</button>
+        <button id="btnLevelClear" disabled>CLEAR (G31 Sclear)</button>
+      </div>
+      <div id="levelStatus" class="muted" style="margin-bottom:12px;">G31 ready.</div>
 
-    <!-- Right: Wire Log -->
-    <div class="panel" style="flex:1; min-width:280px;">
-      <div class="panel-title">WIRE PROTOCOL LOG (TX / RX / RTT)</div>
-      <pre id="wireLog" style="height:440px;"></pre>
+      <div class="panel-title">WIRE PROTOCOL LOG</div>
+      <pre id="wireLog" style="height:360px;"></pre>
     </div>
   </div>
 
