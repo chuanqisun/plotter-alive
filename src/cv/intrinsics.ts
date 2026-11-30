@@ -585,31 +585,88 @@ export function synthesizeDistortedBoardPose(
   });
 }
 
-/** Generate exact 1:1 millimeter printable SVG Chessboard Calibration Sheet. */
+/**
+ * Generate an exact 1:1 millimeter printable SVG chessboard calibration sheet.
+ *
+ * All SVG user units are millimeters (viewBox == width/height in mm), so a print at
+ * 100% scale reproduces the geometry exactly. Squares are unstroked so their edges sit
+ * precisely on the square grid; the board is surrounded by a white quiet zone of one
+ * square. A 100 mm horizontal and a 50 mm vertical ruler (1 mm ticks) let you verify
+ * that the printer did not scale either axis.
+ */
 export function buildPrintableChessboardSvg(spec: BoardSpec = DEFAULT_BOARD_SPEC): string {
+  const f = (n: number): string => String(+n.toFixed(3));
+  const sq = spec.squareMm;
   const cols = spec.innerCols + 1;
   const rows = spec.innerRows + 1;
-  const pad = 10;
-  const bw = cols * spec.squareMm;
-  const bh = rows * spec.squareMm;
-  const totalW = bw + pad * 2;
-  const totalH = bh + pad * 2 + 12;
+  const bw = cols * sq;
+  const bh = rows * sq;
 
-  const rects: string[] = [];
+  const margin = 6;        // outer sheet margin (mm)
+  const quiet = sq;        // white quiet zone around the board (mm)
+  const titleH = 6;        // header text band
+  const vRulerLen = 50;    // vertical ruler length (mm)
+  const vRulerW = 10;      // band reserved for vertical ruler + labels
+  const hRulerLen = 100;   // horizontal ruler length (mm)
+  const hRulerH = 9;       // band reserved for horizontal ruler + labels
+  const footerH = 12;      // instruction text band
+
+  const boardBandW = quiet + bw + quiet;
+  const contentW = Math.max(vRulerW + boardBandW, hRulerLen + 4);
+  const totalW = contentW + margin * 2;
+  const boardBandH = Math.max(quiet + bh + quiet, vRulerLen + 4);
+  const totalH = margin + titleH + boardBandH + hRulerH + footerH + margin;
+
+  const bandX = margin + vRulerW + (contentW - vRulerW - boardBandW) / 2;
+  const bx = bandX + quiet;
+  const by = margin + titleH + (boardBandH - bh) / 2;
+
+  const out: string[] = [];
+
+  // Board squares (filled, no stroke => edges exactly on the grid)
   for (let r = 0; r < rows; r++) {
     for (let c = 0; c < cols; c++) {
       if ((r + c) % 2 === 0) {
-        rects.push(
-          `<rect x="${pad + c * spec.squareMm}" y="${pad + r * spec.squareMm}" width="${spec.squareMm}" height="${spec.squareMm}" fill="#000" />`,
-        );
+        out.push(`<rect x="${f(bx + c * sq)}" y="${f(by + r * sq)}" width="${f(sq)}" height="${f(sq)}" fill="#000"/>`);
       }
     }
   }
 
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${totalW}mm" height="${totalH}mm" viewBox="0 0 ${totalW} ${totalH}" style="border:1px solid #000; background:#fff;">
-    <rect x="${pad}" y="${pad}" width="${bw}" height="${bh}" fill="#fff" stroke="#000" stroke-width="0.3" />
-    ${rects.join('\n    ')}
-    <line x1="${pad}" y1="${pad + bh + 6}" x2="${pad + spec.squareMm}" y2="${pad + bh + 6}" stroke="#000" stroke-width="0.5" />
-    <text x="${pad + spec.squareMm + 2}" y="${pad + bh + 7.2}" font-family="monospace" font-size="3" fill="#000">1 SQUARE = ${spec.squareMm}mm | ${spec.innerCols}x${spec.innerRows} INNER CORNERS | PRINT AT 100%</text>
-  </svg>`;
+  // Horizontal ruler (0..hRulerLen mm), baseline at top, ticks pointing down
+  const hx = margin + (contentW - hRulerLen) / 2;
+  const hy = margin + titleH + boardBandH + 1;
+  out.push(`<line x1="${f(hx)}" y1="${f(hy)}" x2="${f(hx + hRulerLen)}" y2="${f(hy)}" stroke="#000" stroke-width="0.2"/>`);
+  for (let i = 0; i <= hRulerLen; i++) {
+    const len = i % 10 === 0 ? 3.5 : i % 5 === 0 ? 2.2 : 1.2;
+    out.push(`<line x1="${f(hx + i)}" y1="${f(hy)}" x2="${f(hx + i)}" y2="${f(hy + len)}" stroke="#000" stroke-width="0.15"/>`);
+    if (i % 10 === 0) {
+      out.push(`<text x="${f(hx + i)}" y="${f(hy + 6)}" font-family="monospace" font-size="2.2" text-anchor="middle">${i}</text>`);
+    }
+  }
+
+  // Vertical ruler (0..vRulerLen mm), baseline at right of the band, ticks pointing left
+  const vx = margin + vRulerW - 1;
+  const vy = margin + titleH + (boardBandH - vRulerLen) / 2;
+  out.push(`<line x1="${f(vx)}" y1="${f(vy)}" x2="${f(vx)}" y2="${f(vy + vRulerLen)}" stroke="#000" stroke-width="0.2"/>`);
+  for (let i = 0; i <= vRulerLen; i++) {
+    const len = i % 10 === 0 ? 3.5 : i % 5 === 0 ? 2.2 : 1.2;
+    out.push(`<line x1="${f(vx - len)}" y1="${f(vy + i)}" x2="${f(vx)}" y2="${f(vy + i)}" stroke="#000" stroke-width="0.15"/>`);
+    if (i % 10 === 0) {
+      out.push(`<text x="${f(vx - 4.5)}" y="${f(vy + i + 0.8)}" font-family="monospace" font-size="2.2" text-anchor="end">${i}</text>`);
+    }
+  }
+
+  // Header + footer text
+  out.push(`<text x="${f(margin)}" y="${f(margin + 3.5)}" font-family="monospace" font-size="3" font-weight="bold">CHESSBOARD ${cols}x${rows} SQUARES / ${spec.innerCols}x${spec.innerRows} INNER CORNERS / ${f(sq)} mm</text>`);
+  const fy = hy + hRulerH + 2;
+  out.push(`<text x="${f(margin)}" y="${f(fy)}" font-family="monospace" font-size="2.2">PRINT AT 100% / ACTUAL SIZE (disable "fit to page"). Board = ${f(bw)} x ${f(bh)} mm.</text>`);
+  out.push(`<text x="${f(margin)}" y="${f(fy + 4)}" font-family="monospace" font-size="2.2">Verify: 0-100 ruler = 100.0 mm, 0-50 ruler = 50.0 mm. Mount flat on rigid card.</text>`);
+
+  // Sheet trim outline (hairline at the very edge; well outside the quiet zone)
+  out.push(`<rect x="0.1" y="0.1" width="${f(totalW - 0.2)}" height="${f(totalH - 0.2)}" fill="none" stroke="#000" stroke-width="0.2" stroke-dasharray="1 1"/>`);
+
+  return `<svg xmlns="http://www.w3.org/2000/svg" class="chessboard-sheet" width="${f(totalW)}mm" height="${f(totalH)}mm" viewBox="0 0 ${f(totalW)} ${f(totalH)}" style="display:block; background:#fff;">
+  <rect x="0" y="0" width="${f(totalW)}" height="${f(totalH)}" fill="#fff"/>
+  ${out.join('\n  ')}
+</svg>`;
 }

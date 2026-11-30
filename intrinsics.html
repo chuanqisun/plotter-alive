@@ -5,6 +5,17 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>03 INTRINSICS // plotter-alive</title>
   <link rel="stylesheet" href="/src/styles/minimal.css" />
+  <style>
+    /* Calibration sheet must print at exact 1:1 mm scale. */
+    #printBoard svg { max-width: none; width: auto; height: auto; flex: none; }
+    @page { size: auto; margin: 10mm; }
+    @media print {
+      html, body { margin: 0 !important; padding: 0 !important; max-width: none !important; }
+      body > *:not(.print-sheet) { display: none !important; }
+      .print-sheet { border: 0 !important; padding: 0 !important; margin: 0 !important; }
+      #printBoard { -webkit-print-color-adjust: exact; print-color-adjust: exact; break-inside: avoid; }
+    }
+  </style>
 </head>
 <body>
   <nav id="app-nav"></nav>
@@ -53,8 +64,9 @@
     </div>
   </div>
 
-  <div class="panel" style="margin-top:14px;">
+  <div class="panel print-sheet" style="margin-top:14px;">
     <div class="panel-title no-print">4. PRINTABLE 1:1 CHESSBOARD CALIBRATION SHEET (7x5 SQUARES / 6x4 INNER CORNERS / 12mm)</div>
+    <div class="no-print muted" style="margin-bottom:6px;">On-screen size is approximate. Use PRINT CHESSBOARD SHEET with scale = 100% / Actual size, then check the 100&nbsp;mm and 50&nbsp;mm rulers.</div>
     <div id="printBoard"></div>
   </div>
 

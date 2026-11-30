@@ -136,3 +136,34 @@ describe('Camera Intrinsics (Zhang Calibration & Brown-Conrady Distortion)', () 
     });
   });
 });
+
+describe('Printable chessboard sheet', () => {
+  it('emits exact 1:1 millimeter geometry (viewBox units == mm)', async () => {
+    const { buildPrintableChessboardSvg } = await import('../src/cv/index.ts');
+    const spec = DEFAULT_BOARD_SPEC;
+    const svg = buildPrintableChessboardSvg(spec);
+
+    const m = svg.match(/<svg[^>]*width="([\d.]+)mm" height="([\d.]+)mm" viewBox="0 0 ([\d.]+) ([\d.]+)"/);
+    expect(m).not.toBeNull();
+    expect(m![1]).toBe(m![3]);
+    expect(m![2]).toBe(m![4]);
+    // Fits inside A4 and US Letter printable area (10 mm margins) so browsers never shrink-to-fit
+    expect(Number(m![1])).toBeLessThanOrEqual(195.9);
+    expect(Number(m![2])).toBeLessThanOrEqual(257);
+
+    const squares = [...svg.matchAll(/<rect x="([\d.]+)" y="([\d.]+)" width="([\d.]+)" height="([\d.]+)" fill="#000"\/>/g)];
+    const cols = spec.innerCols + 1;
+    const rows = spec.innerRows + 1;
+    expect(squares.length).toBe(Math.ceil((cols * rows) / 2));
+    for (const s of squares) {
+      expect(Number(s[3])).toBe(spec.squareMm);
+      expect(Number(s[4])).toBe(spec.squareMm);
+    }
+    const xs = squares.map((s) => Number(s[1]));
+    const ys = squares.map((s) => Number(s[2]));
+    expect(Math.max(...xs) + spec.squareMm - Math.min(...xs)).toBeCloseTo(cols * spec.squareMm, 6);
+    expect(Math.max(...ys) + spec.squareMm - Math.min(...ys)).toBeCloseTo(rows * spec.squareMm, 6);
+    // No stroke on the board that would shift its outer edges
+    expect(svg).not.toMatch(/stroke-width="0.3"/);
+  });
+});
