@@ -232,7 +232,7 @@ for (const pat of ALL_DIAGNOSTIC_PATTERNS) {
 }
 
 (document.getElementById('btnEmu') as HTMLButtonElement).onclick = () => { inpUrl.value = 'ws://localhost:1338'; };
-(document.getElementById('btnReal') as HTMLButtonElement).onclick = () => { inpUrl.value = 'ws://line-us.local'; };
+(document.getElementById('btnReal') as HTMLButtonElement).onclick = () => { inpUrl.value = 'ws://localhost:1339'; };
 
 btnConnect.onclick = async () => {
   cal.endpointUrl = inpUrl.value.trim();

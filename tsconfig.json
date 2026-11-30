@@ -16,5 +16,5 @@
     "noFallthroughCasesInSwitch": true,
     "types": ["node", "vite/client"]
   },
-  "include": ["src", "emulator", "tests", "vite.config.ts", "vitest.config.ts"]
+  "include": ["src", "emulator", "scripts", "tests", "vite.config.ts", "vitest.config.ts"]
 }

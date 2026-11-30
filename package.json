@@ -4,17 +4,20 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "vite",
+    "dev": "concurrently npm:dev:*",
+    "dev:app": "vite dev",
     "build:wasm": "wat2wasm wat/cv_hand_simd.wat -o public/cv_hand_simd.wasm",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "test": "vitest run",
     "test:watch": "vitest",
-    "emulator": "npx tsx emulator/lineus-emulator.ts"
+    "dev:emulator": "npx tsx emulator/lineus-emulator.ts",
+    "dev:bridge": "npx tsx scripts/lineus-bridge.ts"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
     "@types/ws": "^8.5.13",
+    "concurrently": "^10.0.7",
     "tsx": "^4.19.2",
     "typescript": "^5.7.2",
     "vite": "^6.0.3",
