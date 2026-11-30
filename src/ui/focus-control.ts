@@ -30,6 +30,8 @@ export function mountFocusControl(opts: {
   camMgr: CameraManager;
   getDeviceId: () => string;
   getCal: () => CalibrationProfile;
+  /** Called after a focus change was applied & stored in cal (e.g. to persist immediately). */
+  onChange?: () => void;
 }): FocusControl {
   const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
   const chkManual = $<HTMLInputElement>('chkManualFocus');
@@ -39,7 +41,7 @@ export function mountFocusControl(opts: {
   const valFocus = $<HTMLSpanElement>('valFocus');
   const valSharp = $<HTMLElement>('valSharp');
   const status = $<HTMLSpanElement>('focusStatus');
-  const { camMgr, getDeviceId, getCal } = opts;
+  const { camMgr, getDeviceId, getCal, onChange } = opts;
 
   let applying = false;
   let pending: { manual: boolean; distance: number } | null = null;
@@ -95,7 +97,8 @@ export function mountFocusControl(opts: {
       if (await camMgr.applyFocus(next)) {
         const cal = getCal();
         cal.cameraFocus = { ...cal.cameraFocus, [deviceId]: next };
-        status.textContent = `${describe(next)} (unsaved — press SAVE).`;
+        onChange?.();
+        status.textContent = onChange ? `${describe(next)} (saved).` : `${describe(next)} (unsaved — press SAVE).`;
       } else {
         status.textContent = 'Camera rejected the focus setting.';
       }

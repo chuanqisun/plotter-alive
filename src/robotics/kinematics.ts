@@ -42,20 +42,47 @@ export interface FKResult {
   elbowY: number;
 }
 
+/**
+ * Affine map from paper mm (camera space, origin top-left) to Line-us machine mm:
+ *   machine.x = a*px + b*py + c
+ *   machine.y = d*px + e*py + f
+ * The nominal map assumes the paper sits exactly at machine X 35..95, Y +45..-45. Arm calibration
+ * replaces it with a fitted map so camera space and arm motion space overlap.
+ */
+export type ArmAffine = [a: number, b: number, c: number, d: number, e: number, f: number];
+
+export const NOMINAL_ARM_AFFINE: ArmAffine = [1, 0, PAPER_X_MIN_MM, 0, -1, PAPER_Y_MAX_MM];
+
+let armAffine: ArmAffine = [...NOMINAL_ARM_AFFINE];
+let armInverse: ArmAffine = invertAffine(armAffine);
+
+export function invertAffine([a, b, c, d, e, f]: ArmAffine): ArmAffine {
+  const det = a * e - b * d;
+  if (Math.abs(det) < 1e-9) throw new Error('Arm calibration is degenerate (zero determinant)');
+  const ia = e / det, ib = -b / det, id = -d / det, ie = a / det;
+  return [ia, ib, -(ia * c + ib * f), id, ie, -(id * c + ie * f)];
+}
+
+/** Install the arm calibration used by paperToMachine / machineToPaper (null = nominal). */
+export function setArmCalibration(affine: ArmAffine | null): void {
+  armAffine = affine ? [...affine] : [...NOMINAL_ARM_AFFINE];
+  armInverse = invertAffine(armAffine);
+}
+
+export function getArmCalibration(): ArmAffine {
+  return [...armAffine];
+}
+
 /** Paper mm (origin top-left: x in [0, 60], y in [0, 90]) -> Line-us machine mm */
 export function paperToMachine(px: number, py: number): Point2D {
-  return {
-    x: PAPER_X_MIN_MM + px,
-    y: PAPER_Y_MAX_MM - py,
-  };
+  const [a, b, c, d, e, f] = armAffine;
+  return { x: a * px + b * py + c, y: d * px + e * py + f };
 }
 
 /** Line-us machine mm -> Paper mm (origin top-left) */
 export function machineToPaper(mx: number, my: number): Point2D {
-  return {
-    x: mx - PAPER_X_MIN_MM,
-    y: PAPER_Y_MAX_MM - my,
-  };
+  const [a, b, c, d, e, f] = armInverse;
+  return { x: a * mx + b * my + c, y: d * mx + e * my + f };
 }
 
 /** Machine mm -> integer Line-us G-code units */

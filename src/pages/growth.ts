@@ -2,6 +2,7 @@ import {
   CameraManager,
   WatSimdCVEngine,
   getActiveIntrinsics,
+  warpHomography,
   getInkColors,
   getCameraFocus,
   loadCalibration,
@@ -24,6 +25,7 @@ import {
   WebSocketLineUsTransport,
   formatG28,
   machineToPaper,
+  setArmCalibration,
   type HardwareProfile,
   type NetworkProfileId,
 } from '../robotics/index.ts';
@@ -37,6 +39,7 @@ import { mountNav, setNavStatus } from '../ui/nav.ts';
 mountNav('growth', '// procedural growth (4 organic algorithms)');
 
 const cal = loadCalibration();
+setArmCalibration(cal.armAffine);
 const camMgr = new CameraManager();
 
 const stageCanvas = document.getElementById('stageCanvas') as HTMLCanvasElement;
@@ -114,7 +117,6 @@ let wsClient: WebSocketLineUsTransport | null = null;
 let cvW = 240;
 let cvH = 360;
 let activeQuad: QuadPoints = cal.simQuad;
-let hDst2Src: HomographyMatrix = solveHomography(activeQuad, [[0, 0], [cvW, 0], [cvW, cvH], [0, cvH]]);
 let hPaperMm2Cam: HomographyMatrix = solveHomography(activeQuad, [
   [0, 0], [PAPER_W_MM, 0], [PAPER_W_MM, PAPER_H_MM], [0, PAPER_H_MM],
 ]);
@@ -258,7 +260,6 @@ function configureResolution(): void {
   cvCanvas.width = w;
   cvCanvas.height = h;
   activeQuad = selCamera.value === 'sim' ? cal.simQuad : cal.webcamQuad;
-  hDst2Src = solveHomography(activeQuad, [[0, 0], [w, 0], [w, h], [0, h]]);
   rebuildSimCamLut();
   if (cvEngine.ready) cvEngine.configure(w, h);
   latestCV = null;
@@ -649,7 +650,7 @@ function loop(now: number): void {
   const ready = camQueue.popLatestReady(now);
   if (ready && cvEngine.ready) {
     const activeIntr = chkIntrinsics.checked ? getActiveIntrinsics(cal) : null;
-    latestCV = cvEngine.process(ready.rgba, CAM_W, CAM_H, hDst2Src, {
+    latestCV = cvEngine.process(ready.rgba, CAM_W, CAM_H, warpHomography(activeQuad, cvW, cvH, activeIntr), {
       workload: 0,
       inkColors: getInkColors(cal),
       persistFrames: cal.persistFrames,

@@ -2,6 +2,7 @@ import {
   CameraManager,
   WatSimdCVEngine,
   getActiveIntrinsics,
+  warpHomography,
   getInkColors,
   getCameraFocus,
   loadCalibration,
@@ -25,6 +26,7 @@ import {
   WebSocketLineUsTransport,
   formatG28,
   machineToPaper,
+  setArmCalibration,
   paperToMachine,
   type HardwareProfile,
   type NetworkProfileId,
@@ -39,6 +41,7 @@ import { mountNav, setNavStatus } from '../ui/nav.ts';
 mountNav('studio', '// loading WAT SIMD128...');
 
 const cal = loadCalibration();
+setArmCalibration(cal.armAffine);
 const camMgr = new CameraManager();
 
 const stageCanvas = document.getElementById('stageCanvas') as HTMLCanvasElement;
@@ -66,7 +69,7 @@ const wrapWs = document.getElementById('wrapWs') as HTMLSpanElement;
 inpWsUrl.value = cal.endpointUrl;
 chkIntrinsics.checked = cal.useIntrinsics && Boolean(cal.intrinsics);
 chkIntrinsics.disabled = !cal.intrinsics;
-if (!cal.intrinsics) chkIntrinsics.title = 'No camera intrinsics calibrated yet (optional — configure in 03 INTRINSICS)';
+if (!cal.intrinsics) chkIntrinsics.title = 'No camera intrinsics calibrated yet (optional — configure in 03 CALIBRATE)';
 
 const GT_W = 480;
 const GT_H = 720;
@@ -108,7 +111,6 @@ let wsClient: WebSocketLineUsTransport | null = null;
 let cvW = 240;
 let cvH = 360;
 let activeQuad: QuadPoints = cal.simQuad;
-let hDst2Src: HomographyMatrix = solveHomography(activeQuad, [[0, 0], [cvW, 0], [cvW, cvH], [0, cvH]]);
 let hPaperMm2Cam: HomographyMatrix = solveHomography(activeQuad, [[0, 0], [PAPER_W_MM, 0], [PAPER_W_MM, PAPER_H_MM], [0, PAPER_H_MM]]);
 const simCamLut = new Int32Array(CAM_W * CAM_H);
 const simVignette = new Float32Array(CAM_W * CAM_H);
@@ -181,7 +183,6 @@ function configureResolution(): void {
   cvCanvas.height = h;
   hardMaskC.width = w; hardMaskC.height = h;
   activeQuad = selCamera.value === 'sim' ? cal.simQuad : cal.webcamQuad;
-  hDst2Src = solveHomography(activeQuad, [[0, 0], [w, 0], [w, h], [0, h]]);
   rebuildSimCamLut();
   if (cvEngine.ready) cvEngine.configure(w, h);
   latestCV = null;
@@ -622,7 +623,7 @@ function loop(now: number): void {
   const ready = camQueue.popLatestReady(now);
   if (ready && cvEngine.ready) {
     const activeIntr = chkIntrinsics.checked ? getActiveIntrinsics(cal) : null;
-    latestCV = cvEngine.process(ready.rgba, CAM_W, CAM_H, hDst2Src, {
+    latestCV = cvEngine.process(ready.rgba, CAM_W, CAM_H, warpHomography(activeQuad, cvW, cvH, activeIntr), {
       workload: Number(selWorkload.value) as WorkloadId,
       inkColors: getInkColors(cal),
       persistFrames: cal.persistFrames,

@@ -17,10 +17,7 @@ All pages share a minimalist black-on-white monospace technical aesthetic and ar
 | **00 Index** | `/index.html` | Minimal navigation hub + live readout of active camera, projection quad, optional intrinsics, and Line-us endpoint. |
 | **01 Studio** | `/studio.html` | Kinetic Dialogue 3-workload prototype (*Ricochet Dialogue*, *Erosion & Memory*, *Refraction & Gravity*). Supports any connected webcam, optional intrinsics, in-browser hardware twin, or live WebSocket (`ws://localhost:1338` / `ws://line-us.local`). |
 | **02 Growth** | `/growth.html` | **Procedural Growth** prototype uniting 4 evolution-aware organic growth algorithms (*Organic Silk Suture*, *Differential Lichen*, *Evolving Contours*, *Geodesic Voronoi*). Incrementally grows curved organic structures around hand-drawn crystal seeds while preserving permanent ink and open white space. |
-| **03 Projection** | `/projection.html` | Fixed-camera projection mapping utility. Select any webcam, pick or drag 4 paper corners with a **4× precision crosshair loupe**, preview optional barrel undistortion, print a **1:1 60×90 mm registration sheet**, and save homography. |
-| **04 Intrinsics** | `/intrinsics.html` | **Optional** camera intrinsics calibration utility. Print a **1:1 7×5 chessboard sheet** (`6×4` inner corners, `12 mm` squares), capture tilted poses (or simulate 6 barrel-distorted poses), solve `(fx, fy, cx, cy, k1, k2)` via **Zhang's planar calibration**, export/import JSON, and toggle intrinsics on/off in the CV pipeline. |
-| **05 CV Sandbox** | `/cv-utility.html` | Stand-alone real-time CV exerciser for any webcam. Re-sample the human/plotter ink colors, tune the `LATCH` frames, inspect live **Chamfer SDF normal vectors** and gravity-well centroids, and run a 120-frame 60 FPS kernel stress matrix. |
-| **06 Robotics** | `/robotics.html` | Stand-alone real-time Line-us exerciser & diagnostics (real hardware or local emulator). Includes an interactive **Click-to-Jog 60×90 mm pad** (Pen-Up/Pen-Down), 4 hardware test patterns (Boundary Sweep, CW/CCW Backlash, Pen-Lift Cam, 48-seg Circle), 30× RTT/DTIM Spike Probe, and safety-checked G-code REPL. |
+| **03 Calibrate** | `/calibrate.html` | One page, five steps, auto-saved: **1. camera focus** (manual focus + live sharpness), **2. lens correction** (optional Zhang chessboard calibration), **3. paper corners** (4-corner projection mapping with loupe; printable 1:1 registration sheet, 2 per US Letter), **4. ink colors** (re-sample red human / blue plotter ink when lighting changes), **5. arm position** (closed-loop: the plotter draws 9 dots inside a 20% padding, the camera finds them, and an affine arm mapping is fitted so camera space and arm motion overlap; VERIFY reports the remaining error in mm; optional G31 pen height). |
 
 ---
 
@@ -64,7 +61,7 @@ npm run build         # Strict TypeScript check (tsc --noEmit) + 7-page Vite pro
 
 ```text
 plotter-alive/
-├── index.html, studio.html, growth.html, projection.html, intrinsics.html, cv-utility.html, robotics.html
+├── index.html, studio.html, growth.html, calibrate.html
 ├── wat/cv_hand_simd.wat          # Hand-written WAT SIMD128 kernel (5.4 KB compiled)
 ├── public/cv_hand_simd.wasm      # Prebuilt WASM SIMD128 binary
 ├── emulator/lineus-emulator.ts   # Standalone Line-us Firmware 3.2.0 WS (:1338) + TCP (:1337) emulator
@@ -86,7 +83,7 @@ plotter-alive/
 │   │   └── procedural-growth.ts  # 4-mode evolution-aware Procedural Growth engine (Silk, Lichen, Contours, Geodesic Voronoi)
 │   ├── styles/minimal.css        # < 2 KB high-contrast black-on-white monospace CSS
 │   ├── ui/nav.ts                 # Shared 7-page navigation bar
-│   └── pages/                    # Entry points for index, studio, growth, projection, intrinsics, cv-utility, robotics
+│   └── pages/                    # Entry points for index, studio, growth, calibrate
 └── tests/                        # 9 Vitest suites (33 tests)
 ```
 
@@ -95,8 +92,10 @@ plotter-alive/
 ## Physical Line-us Integration Workflow
 
 1. **Network**: Put host PC and Line-us (Firmware ≥ `3.0.0`) on a dedicated **2.4 GHz AP** (`DTIM = 1`). Run from `http://localhost:5173` (Secure Context for `getUserMedia` while permitting unencrypted `ws://line-us.local`).
-2. **Robotics Bring-Up (`05 ROBOTICS`)**: Connect to `ws://line-us.local`, run **30× PROBE** to inspect RTT/DTIM spikes, test live XY **Click-to-Jog**, then run **60×90mm Boundary** and **CW/CCW Servo Backlash**.
-3. **Optional Lens Intrinsics (`03 INTRINSICS`)**: If your wide-angle webcam shows bowed paper edges, print the 1:1 chessboard, capture 4–6 tilted poses, click **SOLVE INTRINSICS (ZHANG)**, and toggle **ENABLE INTRINSICS IN CV PIPELINE**. Skip this step if your camera has negligible lens distortion.
-4. **Fixed-Camera Projection Mapping (`02 PROJECTION`)**: Select your webcam, click **CLICK 4 CORNERS** (or drag the 4 handles using the 4× loupe) onto the physical paper corners, and click **SAVE PROJECTION**.
-5. **Optical Verification (`04 CV SANDBOX`)**: Select your webcam, verify clean ink masks (red = human, blue = plotter) and SDF normal arrows under your room lighting, re-sample ink colors if you use different pens, and click **SAVE TUNING**.
-6. **Run Live (`01 STUDIO`)**: Select your webcam, set `ROBOT = WEBSOCKET`, connect to `ws://line-us.local`, choose Workload 1/2/3, and click **START**.
+2. **Calibrate (`03 CALIBRATE`)**, in order (each step saves automatically):
+   1. **Camera focus**: pick the webcam, turn on MANUAL focus and maximize SHARPNESS.
+   2. **Lens (optional)**: only if paper edges look bowed — print the chessboard, capture 3+ tilted poses, SOLVE.
+   3. **Paper corners**: print the registration sheet at 100%, fix it under the plotter, CLICK 4 CORNERS of the 60×90 mm rectangle.
+   4. **Ink colors**: check red = human, blue = plotter in the INK view; re-sample when the lighting changes.
+   5. **Arm position**: connect the Line-us (blue pen), CALIBRATE (9 dots inside the 20% padding), then VERIFY (4 dots, reports camera-measured error; aim for ≤ 0.5 mm).
+3. **Run Live (`01 STUDIO`)**: Select your webcam, set `ROBOT = WEBSOCKET`, connect to `ws://line-us.local`, choose Workload 1/2/3, and click **START**.

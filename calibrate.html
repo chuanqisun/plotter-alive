@@ -1,0 +1,179 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>03 CALIBRATE // plotter-alive</title>
+  <link rel="stylesheet" href="/src/styles/minimal.css" />
+  <style>
+    .steps { display: flex; gap: 4px; flex-wrap: wrap; }
+    .steps button { min-width: 120px; text-align: left; }
+    .steps .done::after { content: ' \2713'; }
+    .step-body { display: none; }
+    .step-body.active { display: block; }
+    .row { display: flex; flex-wrap: wrap; gap: 8px 10px; align-items: center; margin-bottom: 8px; }
+    .help { margin: 0 0 10px 0; line-height: 1.5; }
+    .ink-swatch { display: inline-block; width: 18px; height: 18px; border: 1px solid #000; vertical-align: middle; }
+    canvas.clickable { cursor: crosshair; }
+    #rectCanvas, #inkCanvas { width: 200px; height: 300px; }
+    #inkCanvas { image-rendering: pixelated; }
+    pre.result { height: auto; min-height: 60px; max-height: 220px; }
+
+    /* Printing: only the requested sheet, at exact 1:1 scale on US Letter */
+    .print-area { display: none; }
+    .print-area svg { display: block; max-width: none; flex: none; }
+    @page { size: letter portrait; margin: 0; }
+    @media print {
+      html, body { margin: 0 !important; padding: 0 !important; max-width: none !important; }
+      body > *:not(.print-area) { display: none !important; }
+      .print-area { width: 215.9mm; height: 279.4mm; overflow: hidden; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+      body[data-print="registration"] #printRegistration { display: block; }
+      body[data-print="chessboard"] #printChessboard { display: flex; align-items: center; justify-content: center; }
+      .sheet-half { height: 139.7mm; display: flex; align-items: center; justify-content: center; }
+    }
+  </style>
+</head>
+<body>
+  <nav id="app-nav"></nav>
+
+  <div class="bar">
+    <label>CAMERA: <select id="selCamera"></select></label>
+    <button id="btnRefreshCams">SCAN CAMS</button>
+    <span>|</span>
+    <div class="steps">
+      <button data-step="1">1 CAMERA FOCUS</button>
+      <button data-step="2">2 LENS (OPTIONAL)</button>
+      <button data-step="3">3 PAPER CORNERS</button>
+      <button data-step="4">4 INK COLORS</button>
+      <button data-step="5">5 ARM POSITION</button>
+    </div>
+  </div>
+
+  <div class="grid">
+    <div class="panel">
+      <div class="panel-title">CAMERA</div>
+      <canvas id="camCanvas" width="480" height="360"></canvas>
+      <video id="camVideo" autoplay playsinline muted style="display:none;"></video>
+    </div>
+
+    <div class="panel">
+      <div class="panel-title">PAPER 60x90mm (CAMERA SPACE)</div>
+      <div style="display:flex; gap:10px;">
+        <div><div class="muted">RECTIFIED</div><canvas id="rectCanvas" width="240" height="360"></canvas></div>
+        <div><div class="muted">INK: RED=HUMAN BLUE=PLOTTER</div><canvas id="inkCanvas" width="240" height="360"></canvas></div>
+      </div>
+    </div>
+
+    <div class="panel" style="flex:1; min-width:360px;">
+      <div class="panel-title" id="stepTitle"></div>
+
+      <!-- 1. CAMERA FOCUS -->
+      <div class="step-body" data-step="1">
+        <p class="help">Pick your webcam above and point it at the paper. Turn on <strong>MANUAL</strong>
+          focus and move the slider until <strong>SHARPNESS</strong> is as high as it goes. Saved automatically.</p>
+        <div class="row">
+          <label><input id="chkManualFocus" type="checkbox" disabled />MANUAL</label>
+          <button id="btnFocusMinus" disabled>&minus;</button>
+          <input id="rngFocus" type="range" min="0" max="1" step="1" value="0" disabled style="width:160px;" />
+          <button id="btnFocusPlus" disabled>+</button>
+          <span id="valFocus">&mdash;</span>
+        </div>
+        <div class="row">SHARPNESS: <strong id="valSharp">&mdash;</strong></div>
+        <div id="focusStatus" class="muted">Select a webcam to enable focus control.</div>
+      </div>
+
+      <!-- 2. LENS -->
+      <div class="step-body" data-step="2">
+        <p class="help">Optional — only needed if straight lines look curved near the image edges.
+          Print the chessboard, then hold it in view at <strong>3+ different tilts</strong> and press
+          CAPTURE each time (the board must be fully visible: dots appear when it is found). Then SOLVE.
+          Paper corners stay valid; redo step 5 afterwards.</p>
+        <div class="row">
+          <button id="btnPrintBoard">PRINT CHESSBOARD</button>
+          <button id="btnCapture">CAPTURE</button>
+          <button id="btnSolve" disabled>SOLVE</button>
+          <button id="btnClearLens">CLEAR</button>
+        </div>
+        <div class="row"><label><input id="chkUseLens" type="checkbox" />USE LENS CORRECTION</label></div>
+        <div id="lensStatus" class="muted"></div>
+      </div>
+
+      <!-- 3. PAPER CORNERS -->
+      <div class="step-body" data-step="3">
+        <p class="help">Print the registration sheet at <strong>100% scale</strong> and fix it under the
+          plotter. Press <strong>CLICK 4 CORNERS</strong> and click the corners of the 60x90mm rectangle on the
+          camera view in order: top-left, top-right, bottom-right, bottom-left. Drag a corner to fine-tune
+          (use the magnifier). The rectified view should show the rectangle edge-to-edge. Saved automatically.</p>
+        <div class="row">
+          <button id="btnPrintSheet">PRINT REGISTRATION SHEET</button>
+          <button id="btnPick4">CLICK 4 CORNERS</button>
+        </div>
+        <div class="row" style="align-items:flex-start;">
+          <canvas id="loupeCanvas" width="128" height="128" style="image-rendering:pixelated;"></canvas>
+          <div id="paperStatus" class="muted" style="max-width:220px;"></div>
+        </div>
+      </div>
+
+      <!-- 4. INK COLORS -->
+      <div class="step-body" data-step="4">
+        <p class="help">Re-sample whenever the lighting changes. Press a SAMPLE button, then drag a circle
+          over that ink on the <strong>RECTIFIED</strong> view. Check that the INK view shows human ink in red
+          and plotter ink in blue, and nothing else. Saved automatically.</p>
+        <div class="row">
+          <button id="btnSampleHuman">SAMPLE HUMAN INK</button>
+          <span class="ink-swatch" id="swHuman"></span><span id="txtHuman" class="muted"></span>
+        </div>
+        <div class="row">
+          <button id="btnSamplePlotter">SAMPLE PLOTTER INK</button>
+          <span class="ink-swatch" id="swPlotter"></span><span id="txtPlotter" class="muted"></span>
+        </div>
+        <div class="row">
+          <button id="btnDefaultInk">DEFAULT COLORS</button>
+          <button id="btnClearLatch">CLEAR LATCHED INK</button>
+        </div>
+        <div id="inkStatus" class="muted"></div>
+      </div>
+
+      <!-- 5. ARM POSITION -->
+      <div class="step-body" data-step="5">
+        <p class="help">Makes the arm draw exactly where the camera sees. Connect the plotter (blue pen, fresh
+          area of the sheet), then <strong>CALIBRATE</strong>: it draws 9 small dots inside the dashed box
+          (20% away from the edges), finds them with the camera and fits the arm mapping.
+          <strong>VERIFY</strong> draws 4 more dots and reports how far they land from where they should.
+          If a dot is not found, click it on the RECTIFIED view.</p>
+        <div class="row">
+          <input id="inpUrl" type="text" style="width:170px;" />
+          <button id="btnFind">FIND LINE-US</button>
+          <button id="btnConnect">CONNECT</button>
+          <span id="connState" class="muted">[DISCONNECTED]</span>
+        </div>
+        <div class="row">
+          <button id="btnArmCal" disabled>CALIBRATE</button>
+          <button id="btnArmVerify" disabled>VERIFY</button>
+          <button id="btnArmReset">RESET TO NOMINAL</button>
+        </div>
+        <pre id="armResult" class="result"></pre>
+        <details style="margin-top:8px;">
+          <summary>PEN HEIGHT (G31) — only if the pen skips or digs in at some corners</summary>
+          <div class="row" style="margin-top:6px;">
+            <label>TL <input id="lvlTL" type="number" min="0" max="500" step="10" value="0" style="width:56px;" /></label>
+            <label>TR <input id="lvlTR" type="number" min="0" max="500" step="10" value="100" style="width:56px;" /></label>
+            <label>BR <input id="lvlBR" type="number" min="0" max="500" step="10" value="300" style="width:56px;" /></label>
+            <label>BL <input id="lvlBL" type="number" min="0" max="500" step="10" value="200" style="width:56px;" /></label>
+          </div>
+          <div class="row">
+            <select id="selLvlCorner"><option>TL</option><option>TR</option><option>BR</option><option>BL</option></select>
+            <button id="btnLvlGo" disabled>TEST CORNER</button>
+            <button id="btnLvlApply" disabled>APPLY</button>
+          </div>
+        </details>
+      </div>
+    </div>
+  </div>
+
+  <div class="print-area" id="printRegistration"></div>
+  <div class="print-area" id="printChessboard"></div>
+
+  <script type="module" src="/src/pages/calibrate.ts"></script>
+</body>
+</html>

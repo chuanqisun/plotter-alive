@@ -1,8 +1,8 @@
 // Shared calibration & optional camera intrinsics persistence across all utilities and prototypes.
 
-import type { QuadPoints } from './homography.ts';
+import { solveHomography, type HomographyMatrix, type QuadPoints } from './homography.ts';
 import type { FocusSettings } from './camera.ts';
-import type { CameraIntrinsics } from './intrinsics.ts';
+import { undistortPoint, type CameraIntrinsics } from './intrinsics.ts';
 import { DEFAULT_INK_COLORS, DEFAULT_PERSIST_FRAMES, type InkColorRefs, type RGB } from './wasm-cv.ts';
 
 export interface CalibrationProfile {
@@ -19,6 +19,14 @@ export interface CalibrationProfile {
   humanInkRgb: RGB;
   /** Per-webcam focus settings keyed by MediaDeviceInfo.deviceId. */
   cameraFocus: Record<string, FocusSettings>;
+  /**
+   * Arm calibration: affine paper mm -> Line-us machine mm [a,b,c,d,e,f] fitted from camera-detected
+   * plotter dots (null = nominal placement). Install with robotics setArmCalibration().
+   */
+  armAffine: [number, number, number, number, number, number] | null;
+  /** RMS residual of the last arm fit (mm) and camera-measured verification error (mm). */
+  armFitRmsMm: number | null;
+  armVerifyMaxMm: number | null;
 }
 
 const STORAGE_KEY = 'plotter-alive:calibration:v3';
@@ -44,6 +52,9 @@ export const DEFAULT_CALIBRATION: CalibrationProfile = {
   plotterInkRgb: [...DEFAULT_INK_COLORS.plotter],
   humanInkRgb: [...DEFAULT_INK_COLORS.human],
   cameraFocus: {},
+  armAffine: null,
+  armFitRmsMm: null,
+  armVerifyMaxMm: null,
 };
 
 export function loadCalibration(): CalibrationProfile {
@@ -80,6 +91,21 @@ export function resetCalibration(): CalibrationProfile {
 /** Returns calibrated intrinsics ONLY if enabled by the user (making intrinsics 100% optional). */
 export function getActiveIntrinsics(cal: CalibrationProfile): CameraIntrinsics | null {
   return cal.useIntrinsics && cal.intrinsics ? cal.intrinsics : null;
+}
+
+/**
+ * Homography for the warp (rectified paper raster w x h -> camera). Quads are stored as the raw
+ * pixels the user clicked; when lens intrinsics are active the warp works in undistorted camera
+ * coordinates, so the corners are undistorted first.
+ */
+export function warpHomography(
+  quad: QuadPoints,
+  w: number,
+  h: number,
+  intrinsics: CameraIntrinsics | null,
+): HomographyMatrix {
+  const q = intrinsics ? (quad.map(([x, y]) => undistortPoint(intrinsics, x, y)) as QuadPoints) : quad;
+  return solveHomography(q, [[0, 0], [w, 0], [w, h], [0, h]]);
 }
 
 /** Saved focus for a webcam, or null (leave the camera's own default / autofocus) if none. */

@@ -32,40 +32,16 @@
         </tbody>
       </table>
 
-      <div class="panel-title" style="margin-top:14px;">COMPUTER VISION UTILITIES (src/cv)</div>
+      <div class="panel-title" style="margin-top:14px;">SETUP</div>
       <table>
         <thead>
-          <tr><th style="width:130px;">UTILITY</th><th>DESCRIPTION</th><th style="width:76px;">OPEN</th></tr>
+          <tr><th style="width:130px;">PAGE</th><th>DESCRIPTION</th><th style="width:76px;">OPEN</th></tr>
         </thead>
         <tbody>
           <tr>
-            <td><strong>03 PROJECTION</strong></td>
-            <td>Fixed-camera projection mapping. Select any webcam, pick/drag 4 paper corners with 4x crosshair loupe, print 1:1 60x90mm registration sheet, save homography.</td>
-            <td><a href="./projection.html"><button>OPEN</button></a></td>
-          </tr>
-          <tr>
-            <td><strong>04 INTRINSICS</strong></td>
-            <td>Optional camera intrinsics calibration (Zhang planar solver + Brown-Conrady k1/k2). Print 1:1 chessboard, capture poses, export/import JSON, toggle in pipeline.</td>
-            <td><a href="./intrinsics.html"><button>OPEN</button></a></td>
-          </tr>
-          <tr>
-            <td><strong>05 CV SANDBOX</strong></td>
-            <td>Stand-alone real-time CV exerciser. Test any webcam with WAT SIMD128 color ink tracking (red human / blue plotter), Chamfer SDF normal vectors, gravity wells, and 60 FPS stress profiler.</td>
-            <td><a href="./cv-utility.html"><button>OPEN</button></a></td>
-          </tr>
-        </tbody>
-      </table>
-
-      <div class="panel-title" style="margin-top:14px;">ROBOTICS UTILITIES (src/robotics)</div>
-      <table>
-        <thead>
-          <tr><th style="width:130px;">UTILITY</th><th>DESCRIPTION</th><th style="width:76px;">OPEN</th></tr>
-        </thead>
-        <tbody>
-          <tr>
-            <td><strong>06 ROBOTICS</strong></td>
-            <td>Stand-alone real-time Line-us exerciser &amp; diagnostics (real hardware or local emulator). Click-to-jog 60x90mm pad, boundary/backlash/cam patterns, RTT probe, G-code REPL.</td>
-            <td><a href="./robotics.html"><button>OPEN</button></a></td>
+            <td><strong>03 CALIBRATE</strong></td>
+            <td>One page, five steps: 1. camera focus, 2. lens correction (optional), 3. paper corners (projection mapping, printable registration sheet), 4. ink colors (re-sample when lighting changes), 5. arm position (the plotter draws dots, the camera finds them, and the arm mapping is fitted so camera space and arm motion overlap).</td>
+            <td><a href="./calibrate.html"><button>OPEN</button></a></td>
           </tr>
         </tbody>
       </table>

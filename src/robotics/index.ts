@@ -5,3 +5,4 @@ export * from './hardware-twin.ts';
 export * from './transport.ts';
 export * from './patterns.ts';
 export * from './drawing-engine.ts';
+export * from './arm-calibration.ts';

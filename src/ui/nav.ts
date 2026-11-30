@@ -4,10 +4,7 @@ export type PageId =
   | 'index'
   | 'studio'
   | 'growth'
-  | 'projection'
-  | 'intrinsics'
-  | 'cv'
-  | 'robotics';
+  | 'calibrate';
 
 export function mountNav(active: PageId, statusText = ''): void {
   const nav = document.getElementById('app-nav');
@@ -17,10 +14,7 @@ export function mountNav(active: PageId, statusText = ''): void {
     { id: 'index', href: './index.html', label: '00 INDEX' },
     { id: 'studio', href: './studio.html', label: '01 STUDIO' },
     { id: 'growth', href: './growth.html', label: '02 GROWTH' },
-    { id: 'projection', href: './projection.html', label: '03 PROJECTION' },
-    { id: 'intrinsics', href: './intrinsics.html', label: '04 INTRINSICS' },
-    { id: 'cv', href: './cv-utility.html', label: '05 CV' },
-    { id: 'robotics', href: './robotics.html', label: '06 ROBOTICS' },
+    { id: 'calibrate', href: './calibrate.html', label: '03 CALIBRATE' },
   ];
 
   nav.innerHTML = `
