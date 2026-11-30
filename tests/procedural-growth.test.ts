@@ -32,7 +32,7 @@ function drawDisk(
   cxMm: number,
   cyMm: number,
   rMm: number,
-  rgb: [number, number, number] = [30, 58, 138],
+  rgb: [number, number, number] = [200, 30, 30], // red human ink
 ): void {
   const cx = cxMm * PX_PER_MM;
   const cy = cyMm * PX_PER_MM;
@@ -72,16 +72,7 @@ async function runCV(frame: Uint8ClampedArray) {
   const engine = new WatSimdCVEngine();
   await engine.initFromBytes(bytes);
   engine.configure(W, H);
-  const z = new Uint8Array(W * H);
-  return engine.process(frame, W, H, H_ID, z, z, z, {
-    workload: 0,
-    sepMode: 0,
-    satThresh: 68,
-    valThresh: 175,
-    persistFrames: 1,
-    useArmMask: false,
-    denoise: true,
-  });
+  return engine.process(frame, W, H, H_ID, { workload: 0, persistFrames: 1 });
 }
 
 describe('ProceduralGrowthEngine (4 Organic Evolution Algorithms + WAT SIMD128)', () => {

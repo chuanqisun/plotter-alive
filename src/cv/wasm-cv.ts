@@ -1,12 +1,12 @@
 // Strongly-typed zero-copy TypeScript wrapper around our hand-written WAT SIMD128 binary (cv_hand_simd.wasm).
-// Supports optional Brown-Conrady lens intrinsics fused directly into the static homography gather LUT
-// at ZERO extra per-frame compute cost!
+// Pipeline: homography (+ optional lens intrinsics) warp -> color segmentation of human & plotter ink
+// (saturation gate + nearest reference color) -> additive per-pixel latch -> planner fields (grid, SDF,
+// normals, gravity wells).
 
 import { projectPoint, type HomographyMatrix } from './homography.ts';
 import { distortPoint, type CameraIntrinsics } from './intrinsics.ts';
 
 export type WorkloadId = 0 | 1 | 2; // 0=Ricochet, 1=Erosion & Memory, 2=Refraction & Gravity
-export type InkSepMode = 0 | 1 | 2; // 0=Hybrid, 1=Chroma Only, 2=Trajectory Mask Only
 
 export interface GravityWell {
   x: number; // paper mm
@@ -23,38 +23,62 @@ export interface CVTimings {
 
 export type RGB = [number, number, number];
 
-/** Sampled reference colors for the two inks on the paper (rectified-view RGB). */
+/** Reference colors for the two inks on the paper (rectified-view RGB). Only their hue matters. */
 export interface InkColorRefs {
   plotter: RGB;
   human: RGB;
-  /** Max L1 RGB distance (0..765) for a pixel to match a reference color. */
-  tolerance: number;
 }
 
-const packRgb = ([r, g, b]: RGB): number =>
-  ((Math.round(r) & 255) << 16) | ((Math.round(g) & 255) << 8) | (Math.round(b) & 255);
+/**
+ * Defaults measured on the Logitech C930e rig (white paper, red human marker, blue plotter pen).
+ * Hues are the centers of the measured ink hue spread (incl. thin strokes): red -14..+1 deg -> -6.7,
+ * blue 221..238 deg -> 234; the kernel accepts +-14 deg. Skin sits +17..+22 deg (orange side), so
+ * >= 24 deg from the red reference. Paper / gray pencil / black arm / white clamp fail saturation.
+ */
+export const DEFAULT_INK_COLORS: InkColorRefs = {
+  human: [140, 5, 20],
+  plotter: [5, 20, 85],
+};
+
+/**
+ * Opponent-color hue vector (2R-G-B, 2(G-B)) used by the kernel. Its direction is the hue; it is
+ * unchanged (up to scale) when ink blends with gray paper, so thin/faint strokes keep their hue.
+ */
+export function hueVector([r, g, b]: RGB): [number, number] {
+  return [Math.round(2 * r - g - b), Math.round(2 * (g - b))];
+}
+
+/**
+ * A pixel is "colored" (ink candidate) when chroma/max > SAT_THRESH/256 (~0.31) and chroma >= 20.
+ * Measured: paper chroma <= 9 and sat < 0.08, faint old pink lines sat 0.26, thin strokes sat 0.35-0.45.
+ */
+export const SAT_THRESH = 80;
+
+/**
+ * Solid frames an ink color must be seen at a pixel before it latches permanently (~0.25-0.3 s).
+ * Flickering pixels (thin strokes) latch more slowly but still latch if seen in > 1/3 of frames.
+ */
+export const DEFAULT_PERSIST_FRAMES = 8;
 
 export interface CVProcessOptions {
   workload: WorkloadId;
-  sepMode: InkSepMode;
-  satThresh: number;
-  valThresh: number;
-  persistFrames: number;
-  useArmMask: boolean;
-  denoise: boolean;
+  /** Ink reference colors (default DEFAULT_INK_COLORS). */
+  inkColors?: InkColorRefs;
+  /** Consecutive frames before ink latches (default DEFAULT_PERSIST_FRAMES). */
+  persistFrames?: number;
+  /** 3x3 opening on the human ink mask (removes specks, but also strokes < 3 px wide). Default false. */
+  denoise?: boolean;
   /** Optional calibrated camera intrinsics. When provided, fused lens undistortion runs at 0ms extra cost. */
   intrinsics?: CameraIntrinsics | null;
-  /**
-   * Optional sampled ink colors. When provided, human ink = pixels near the human reference and
-   * closer to it than to the plotter reference; pixels matching the plotter reference are never human.
-   */
-  inkColors?: InkColorRefs | null;
 }
 
 export interface CVResult {
   width: number;
   height: number;
+  /** Planner grid: 0 free, 1 human ink, 2 hardened plotter ink (workload 1), 3 gravity lens (workload 2). */
   grid: Uint8Array;
+  /** Latched (additive) plotter ink mask, 0 or 255. Human ink is grid 1 / 3. */
+  plotterMask: Uint8Array;
   /** Unsigned 3-4 Chamfer distance field (units: 3 = 1 pixel; distMm = distU16 / (3 * pxPerMm)). */
   distU16: Uint16Array;
   normX: Float32Array;
@@ -69,8 +93,7 @@ interface WatSimdExports {
   memory: WebAssembly.Memory;
   ptr_cam_rgba(): number;
   ptr_warp_rgba(): number;
-  ptr_traj_mask(): number;
-  ptr_arm_mask(): number;
+  ptr_plotter_mask(): number;
   ptr_hardened_mask(): number;
   ptr_obstacle_grid(): number;
   ptr_dist_u16(): number;
@@ -88,9 +111,8 @@ interface WatSimdExports {
   ): void;
   remap_lut_fast(dw: number, dh: number): void;
   classify_ink_simd(
-    w: number, h: number, cvMode: number,
-    satThr: number, valThr: number, pf: number, useArm: number,
-    useRef: number, plotterRgb: number, humanRgb: number, refTol: number,
+    w: number, h: number, humanA: number, humanB: number, plotterA: number, plotterB: number,
+    satThr: number, pf: number,
   ): void;
   build_fields_simd(
     w: number, h: number, workload: number, pxPerMm: number, denoise: number,
@@ -200,10 +222,9 @@ export class WatSimdCVEngine {
     camW: number,
     camH: number,
     hDst2Src: HomographyMatrix,
-    trajMaskU8: Uint8Array,
-    armMaskU8: Uint8Array,
-    hardenedMaskU8: Uint8Array,
     opts: CVProcessOptions,
+    /** Workload 1 only: age-gated plotter stroke mask (non-zero = old enough to harden). */
+    hardenedMaskU8?: Uint8Array,
   ): CVResult {
     if (!this.exports) throw new Error('WatSimdCVEngine not initialized');
     const ex = this.exports;
@@ -213,8 +234,6 @@ export class WatSimdCVEngine {
     const mem = ex.memory.buffer;
 
     const camView = new Uint8Array(mem, ex.ptr_cam_rgba(), camW * camH * 4);
-    const trajView = new Uint8Array(mem, ex.ptr_traj_mask(), n);
-    const armView = new Uint8Array(mem, ex.ptr_arm_mask(), n);
     const hardView = new Uint8Array(mem, ex.ptr_hardened_mask(), n);
 
     const intrKey = opts.intrinsics
@@ -224,28 +243,27 @@ export class WatSimdCVEngine {
     if (this.lutKey !== key) {
       this.rebuildFusedLut(camW, camH, hDst2Src, opts.intrinsics);
       this.lutKey = key;
+      // Latched ink lives in paper coordinates; a new mapping invalidates it.
+      ex.reset_persistence(n);
     }
 
     const t0 = performance.now();
     camView.set(camRgba);
-    trajView.set(trajMaskU8);
-    armView.set(armMaskU8);
-    if (opts.workload === 1) hardView.set(hardenedMaskU8);
+    if (opts.workload === 1) {
+      if (hardenedMaskU8) hardView.set(hardenedMaskU8); else hardView.fill(0);
+    }
 
     ex.remap_lut_fast(w, h);
     const t1 = performance.now();
 
+    const ink = opts.inkColors ?? DEFAULT_INK_COLORS;
     ex.classify_ink_simd(
       w, h,
-      opts.sepMode,
-      opts.satThresh,
-      opts.valThresh,
-      opts.persistFrames,
-      opts.useArmMask ? 1 : 0,
-      opts.inkColors ? 1 : 0,
-      opts.inkColors ? packRgb(opts.inkColors.plotter) : 0,
-      opts.inkColors ? packRgb(opts.inkColors.human) : 0,
-      opts.inkColors ? Math.max(0, Math.min(765, Math.round(opts.inkColors.tolerance))) : 0,
+      ...hueVector(ink.human),
+      ...hueVector(ink.plotter),
+      SAT_THRESH,
+      // Latch counter: +2 per frame the ink is seen, -1 per frame it is not; latches at 2 * persistFrames.
+      2 * Math.max(1, Math.min(127, Math.round(opts.persistFrames ?? DEFAULT_PERSIST_FRAMES))),
     );
     const t2 = performance.now();
 
@@ -253,6 +271,7 @@ export class WatSimdCVEngine {
     const t3 = performance.now();
 
     const grid = new Uint8Array(mem, ex.ptr_obstacle_grid(), n);
+    const plotterMask = new Uint8Array(mem, ex.ptr_plotter_mask(), n);
     const distU16 = new Uint16Array(mem, ex.ptr_dist_u16(), n);
     const normX = new Float32Array(mem, ex.ptr_norm_x(), n);
     const normY = new Float32Array(mem, ex.ptr_norm_y(), n);
@@ -273,6 +292,7 @@ export class WatSimdCVEngine {
       width: w,
       height: h,
       grid,
+      plotterMask,
       distU16,
       normX,
       normY,

@@ -17,13 +17,9 @@ INTRINSICS    : ${cal.useIntrinsics && intr ? `ENABLED (RMS=${intr.rmsError.toFi
 SIM QUAD      : ${JSON.stringify(cal.simQuad)}
 WEBCAM QUAD   : ${JSON.stringify(cal.webcamQuad)}
 --------------------------------------
-SAT THRESHOLD : ${cal.satThresh}
-VAL THRESHOLD : ${cal.valThresh}
-PERSISTENCE   : ${cal.persistFrames} frames
-TRAJ DILATION : ${cal.trajDilationMm.toFixed(1)} mm
-PLOTTER INK   : ${cal.plotterInkRgb ? rgbToHex(cal.plotterInkRgb) : 'NOT SAMPLED'}
-HUMAN INK     : ${cal.humanInkRgb ? rgbToHex(cal.humanInkRgb) : 'NOT SAMPLED'}
-INK COLOR REFS: ${cal.plotterInkRgb && cal.humanInkRgb ? (cal.useInkColors ? `ON (tol=${cal.inkColorTolerance})` : 'OFF') : 'INACTIVE (sample both on CV page)'}`;
+HUMAN INK     : ${rgbToHex(cal.humanInkRgb)} (${cal.humanInkRgb.join(',')})
+PLOTTER INK   : ${rgbToHex(cal.plotterInkRgb)} (${cal.plotterInkRgb.join(',')})
+INK LATCH     : ${cal.persistFrames} frames`;
 }
 
 btnReset.onclick = () => {

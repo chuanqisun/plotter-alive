@@ -2,7 +2,9 @@
 
 Modular real-time computer vision and robotics workbench for interactive art with the **Line-us** robotic drawing arm.
 
-The system separates reusable **Computer Vision (`src/cv`)** and **Robotics (`src/robotics`)** libraries from experimental **Prototypes (`src/prototypes`)**, powered by a hand-written **4.5 KB WebAssembly Text (WAT) SIMD128** kernel (`wat/cv_hand_simd.wat`) that runs fused lens undistortion + perspective homography + ink separation + Chamfer SDF normal extraction in **< 2 ms** per frame.
+The system separates reusable **Computer Vision (`src/cv`)** and **Robotics (`src/robotics`)** libraries from experimental **Prototypes (`src/prototypes`)**, powered by a hand-written **4.5 KB WebAssembly Text (WAT) SIMD128** kernel (`wat/cv_hand_simd.wat`) that runs fused lens undistortion + perspective homography + color ink segmentation + Chamfer SDF normal extraction in **< 2 ms** per frame.
+
+**Ink tracking** is plain color segmentation: a pixel is ink if it is saturated (chroma/max > 0.31, chroma ≥ 20) and its hue is within ±14° of an ink color — red = human (default), blue = plotter. Ink is assumed additive: a pixel seen as ink for ~8 frames latches permanently, so the plotter arm (black), pen clamp (white), hand and pen can occlude ink but never erase it, and moving occluders never latch. Ink colors can be re-sampled on the CV Sandbox page.
 
 ---
 
@@ -17,7 +19,7 @@ All pages share a minimalist black-on-white monospace technical aesthetic and ar
 | **02 Growth** | `/growth.html` | **Procedural Growth** prototype uniting 4 evolution-aware organic growth algorithms (*Organic Silk Suture*, *Differential Lichen*, *Evolving Contours*, *Geodesic Voronoi*). Incrementally grows curved organic structures around hand-drawn crystal seeds while preserving permanent ink and open white space. |
 | **03 Projection** | `/projection.html` | Fixed-camera projection mapping utility. Select any webcam, pick or drag 4 paper corners with a **4× precision crosshair loupe**, preview optional barrel undistortion, print a **1:1 60×90 mm registration sheet**, and save homography. |
 | **04 Intrinsics** | `/intrinsics.html` | **Optional** camera intrinsics calibration utility. Print a **1:1 7×5 chessboard sheet** (`6×4` inner corners, `12 mm` squares), capture tilted poses (or simulate 6 barrel-distorted poses), solve `(fx, fy, cx, cy, k1, k2)` via **Zhang's planar calibration**, export/import JSON, and toggle intrinsics on/off in the CV pipeline. |
-| **05 CV Sandbox** | `/cv-utility.html` | Stand-alone real-time CV exerciser for any webcam. Tune `SAT`/`VAL`/`PERSIST`/`SEP`, inspect live **Chamfer SDF normal vectors** and gravity-well centroids, and run a 120-frame 60 FPS kernel stress matrix. |
+| **05 CV Sandbox** | `/cv-utility.html` | Stand-alone real-time CV exerciser for any webcam. Re-sample the human/plotter ink colors, tune the `LATCH` frames, inspect live **Chamfer SDF normal vectors** and gravity-well centroids, and run a 120-frame 60 FPS kernel stress matrix. |
 | **06 Robotics** | `/robotics.html` | Stand-alone real-time Line-us exerciser & diagnostics (real hardware or local emulator). Includes an interactive **Click-to-Jog 60×90 mm pad** (Pen-Up/Pen-Down), 4 hardware test patterns (Boundary Sweep, CW/CCW Backlash, Pen-Lift Cam, 48-seg Circle), 30× RTT/DTIM Spike Probe, and safety-checked G-code REPL. |
 
 ---
@@ -96,5 +98,5 @@ plotter-alive/
 2. **Robotics Bring-Up (`05 ROBOTICS`)**: Connect to `ws://line-us.local`, run **30× PROBE** to inspect RTT/DTIM spikes, test live XY **Click-to-Jog**, then run **60×90mm Boundary** and **CW/CCW Servo Backlash**.
 3. **Optional Lens Intrinsics (`03 INTRINSICS`)**: If your wide-angle webcam shows bowed paper edges, print the 1:1 chessboard, capture 4–6 tilted poses, click **SOLVE INTRINSICS (ZHANG)**, and toggle **ENABLE INTRINSICS IN CV PIPELINE**. Skip this step if your camera has negligible lens distortion.
 4. **Fixed-Camera Projection Mapping (`02 PROJECTION`)**: Select your webcam, click **CLICK 4 CORNERS** (or drag the 4 handles using the 4× loupe) onto the physical paper corners, and click **SAVE PROJECTION**.
-5. **Optical Verification (`04 CV SANDBOX`)**: Select your webcam, verify clean ink masks and SDF normal arrows under your room lighting, tune `SAT`/`VAL`/`PERSIST`, and click **SAVE TUNING**.
+5. **Optical Verification (`04 CV SANDBOX`)**: Select your webcam, verify clean ink masks (red = human, blue = plotter) and SDF normal arrows under your room lighting, re-sample ink colors if you use different pens, and click **SAVE TUNING**.
 6. **Run Live (`01 STUDIO`)**: Select your webcam, set `ROBOT = WEBSOCKET`, connect to `ws://line-us.local`, choose Workload 1/2/3, and click **START**.

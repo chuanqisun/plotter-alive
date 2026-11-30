@@ -1,15 +1,24 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { beforeAll, describe, expect, it } from 'vitest';
-import { solveHomography, type QuadPoints } from '../src/cv/index.ts';
+import { solveHomography, type CVProcessOptions, type QuadPoints, type RGB } from '../src/cv/index.ts';
 import { WatSimdCVEngine } from '../src/cv/index.ts';
+
+// Pixel values measured on the Logitech C930e rig (white paper, red human marker, blue plotter pen).
+const PAPER: RGB = [155, 154, 151];
+const HUMAN_RED: RGB = [141, 2, 0];
+const PLOTTER_BLUE: RGB = [4, 20, 80];
+const FAINT_PINK: RGB = [140, 104, 103]; // old, faded red lines on the paper
+const GRAY_PENCIL: RGB = [148, 152, 148];
+// Occluders that must never become ink
+const BLACK_ARM: RGB = [22, 22, 24];
+const WHITE_CLAMP: RGB = [235, 235, 232];
+const SKIN: RGB = [200, 140, 110];
 
 describe('Hand-Written WAT SIMD128 Kernel (cv_hand_simd.wasm)', () => {
   const engine = new WatSimdCVEngine();
   const W = 240;
   const H = 360;
-  const CAM_W = 240;
-  const CAM_H = 360;
   const identityH = solveHomography(
     [[0, 0], [W, 0], [W, H], [0, H]] as QuadPoints,
     [[0, 0], [W, 0], [W, H], [0, H]] as QuadPoints,
@@ -22,32 +31,18 @@ describe('Hand-Written WAT SIMD128 Kernel (cv_hand_simd.wasm)', () => {
     engine.configure(W, H);
   });
 
-  function makeWhiteFrame(): Uint8ClampedArray {
-    const buf = new Uint8ClampedArray(CAM_W * CAM_H * 4);
-    buf.fill(255);
+  function frame(fill: RGB = PAPER): Uint8ClampedArray {
+    const buf = new Uint8ClampedArray(W * H * 4);
+    for (let i = 0; i < W * H; i++) buf.set([...fill, 255], i * 4);
     return buf;
   }
 
-  function paintRect(
-    buf: Uint8ClampedArray,
-    x0: number,
-    y0: number,
-    x1: number,
-    y1: number,
-    r: number,
-    g: number,
-    b: number,
-  ): void {
-    for (let y = y0; y < y1; y++) {
-      for (let x = x0; x < x1; x++) {
-        const p = (y * CAM_W + x) * 4;
-        buf[p] = r;
-        buf[p + 1] = g;
-        buf[p + 2] = b;
-        buf[p + 3] = 255;
-      }
-    }
+  function rect(buf: Uint8ClampedArray, x0: number, y0: number, x1: number, y1: number, rgb: RGB): void {
+    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) buf.set([...rgb, 255], (y * W + x) * 4);
   }
+
+  const run = (buf: Uint8ClampedArray, opts: Partial<CVProcessOptions> = {}) =>
+    engine.process(buf, W, H, identityH, { workload: 0, persistFrames: 1, ...opts });
 
   it('loads compact < 6 KB WAT SIMD binary cleanly', () => {
     expect(engine.ready).toBe(true);
@@ -55,130 +50,111 @@ describe('Hand-Written WAT SIMD128 Kernel (cv_hand_simd.wasm)', () => {
     expect(engine.binaryBytes).toBeLessThan(6000);
   });
 
-  it('separates blue human ink from black plotter ink via both Chroma and Trajectory Mask modes', () => {
-    const frame = makeWhiteFrame();
-    // Blue human vertical wall at x=80..88, y=100..200
-    paintRect(frame, 80, 100, 88, 200, 25, 75, 220);
-    // Black plotter line at x=150..158, y=100..200
-    paintRect(frame, 150, 100, 158, 200, 18, 18, 18);
+  it('segments red human ink and blue plotter ink by color with default refs; rejects everything else', () => {
+    const f = frame();
+    rect(f, 80, 100, 88, 200, HUMAN_RED);
+    rect(f, 150, 100, 158, 200, PLOTTER_BLUE);
+    rect(f, 20, 20, 40, 40, FAINT_PINK);
+    rect(f, 50, 20, 70, 40, GRAY_PENCIL);
+    rect(f, 80, 20, 100, 40, BLACK_ARM);
+    rect(f, 110, 20, 130, 40, WHITE_CLAMP);
+    rect(f, 140, 20, 160, 40, SKIN);
 
-    const trajMask = new Uint8Array(W * H);
-    // Mark plotter line in known trajectory mask
-    for (let y = 98; y < 202; y++) {
-      for (let x = 148; x < 160; x++) trajMask[y * W + x] = 255;
-    }
-    const zero = new Uint8Array(W * H);
-
-    // Hybrid mode: blue detected, black plotter ink suppressed by trajectory mask
     engine.resetPersistence();
-    const res = engine.process(frame, CAM_W, CAM_H, identityH, trajMask, zero, zero, {
-      workload: 0,
-      sepMode: 0,
-      satThresh: 72,
-      valThresh: 195,
-      persistFrames: 1,
-      useArmMask: false,
-      denoise: true,
-    });
+    const res = run(f);
 
-    expect(res.grid[150 * W + 84]).toBe(1); // human blue wall detected
-    expect(res.grid[150 * W + 154]).toBe(0); // plotter black ink masked out
+    expect(res.grid[150 * W + 84]).toBe(1); // human red -> obstacle
+    expect(res.plotterMask[150 * W + 84]).toBe(0);
+    expect(res.grid[150 * W + 154]).toBe(0); // plotter blue never an obstacle
+    expect(res.plotterMask[150 * W + 154]).toBe(255); // ...but tracked as plotter ink
+    for (const x of [30, 60, 90, 120, 150]) {
+      expect(res.grid[30 * W + x]).toBe(0);
+      expect(res.plotterMask[30 * W + x]).toBe(0);
+    }
+    expect(res.grid[300 * W + 120]).toBe(0); // paper
 
-    // Verify Chamfer SDF normal points outward (+X on right side, -X on left side of vertical wall)
+    // Chamfer SDF normals point outward from the human stroke
     expect(res.normX[150 * W + 92]).toBeGreaterThan(0.85);
     expect(res.normX[150 * W + 76]).toBeLessThan(-0.85);
     expect(Math.abs(res.normY[150 * W + 92])).toBeLessThan(0.25);
   });
 
-  it('uses sampled ink color refs to separate a colored plotter pen from black human ink', () => {
-    const frame = makeWhiteFrame();
-    // Plotter draws in blue, human draws in black (the opposite of the default chroma heuristic)
-    paintRect(frame, 80, 100, 88, 200, 30, 70, 210); // plotter blue
-    paintRect(frame, 150, 100, 158, 200, 20, 20, 24); // human black
-    const zero = new Uint8Array(W * H);
-    const base = {
-      workload: 0 as const, satThresh: 72, valThresh: 195, persistFrames: 1, useArmMask: false, denoise: true,
-    };
-
-    // Without refs, chroma mode mislabels the blue plotter line as human and misses the black stroke
+  it('tolerates lighting changes and thin strokes blended with paper; follows custom ink refs', () => {
+    const f = frame();
+    rect(f, 40, 100, 48, 200, [205, 30, 25]); // red under brighter exposure
+    rect(f, 100, 100, 108, 200, [85, 1, 0]); // red in arm shadow
+    rect(f, 160, 100, 168, 200, [2, 12, 50]); // blue in shadow
+    // Thin 1-2 px stroke pixels measured on the real rig (ink blended with paper)
+    rect(f, 60, 250, 62, 300, [151, 84, 88]); // thin red stroke
+    rect(f, 120, 250, 122, 300, [77, 86, 138]); // thin blue stroke
     engine.resetPersistence();
-    let res = engine.process(frame, CAM_W, CAM_H, identityH, zero, zero, zero, { ...base, sepMode: 1 });
-    expect(res.grid[150 * W + 84]).toBe(1);
-    expect(res.grid[150 * W + 154]).toBe(0);
+    let res = run(f);
+    expect(res.grid[150 * W + 44]).toBe(1);
+    expect(res.grid[150 * W + 104]).toBe(1);
+    expect(res.plotterMask[150 * W + 164]).toBe(255);
+    expect(res.grid[270 * W + 61]).toBe(1);
+    expect(res.plotterMask[270 * W + 121]).toBe(255);
 
-    const inkColors = { plotter: [25, 75, 200] as [number, number, number], human: [30, 30, 30] as [number, number, number], tolerance: 120 };
-    for (const sepMode of [0, 1] as const) {
-      // Hybrid (0) with an empty trajectory mask would normally accept all ink; refs still reject plotter blue
-      engine.resetPersistence();
-      res = engine.process(frame, CAM_W, CAM_H, identityH, zero, zero, zero, { ...base, sepMode, inkColors });
-      expect(res.grid[150 * W + 84]).toBe(0); // plotter blue rejected
-      expect(res.grid[150 * W + 154]).toBe(1); // human black detected
-      expect(res.grid[20 * W + 20]).toBe(0); // white paper stays empty
-    }
+    // Swapped pens: blue human marker, red plotter pen
+    engine.resetPersistence();
+    res = run(f, { inkColors: { human: PLOTTER_BLUE, plotter: HUMAN_RED } });
+    expect(res.grid[150 * W + 44]).toBe(0);
+    expect(res.plotterMask[150 * W + 44]).toBe(255);
+    expect(res.grid[150 * W + 164]).toBe(1);
   });
 
-  it('rejects transient hand occlusion via temporal persistence and freezes arm-masked pixels', () => {
-    const empty = makeWhiteFrame();
-    const withTransient = makeWhiteFrame();
-    paintRect(withTransient, 40, 40, 60, 60, 200, 60, 60);
-
-    const zero = new Uint8Array(W * H);
-    const armMask = new Uint8Array(W * H);
-    for (let y = 40; y < 60; y++) {
-      for (let x = 40; x < 60; x++) armMask[y * W + x] = 255;
-    }
+  it('treats ink as additive: latches after N frames, survives occlusion, ignores transient color', () => {
+    const empty = frame();
+    const inked = frame();
+    rect(inked, 40, 40, 60, 60, HUMAN_RED);
+    rect(inked, 100, 40, 104, 80, PLOTTER_BLUE);
+    const opts = { persistFrames: 3, denoise: false };
 
     engine.resetPersistence();
-    // 1st frame with persistFrames=3 must NOT commit transient mark
-    let res = engine.process(withTransient, CAM_W, CAM_H, identityH, zero, zero, zero, {
-      workload: 0,
-      sepMode: 1,
-      satThresh: 72,
-      valThresh: 195,
-      persistFrames: 3,
-      useArmMask: false,
-      denoise: false,
-    });
+    // Transient red (e.g. pen body / marker passing by) for 2 frames never latches
+    run(inked, opts);
+    run(inked, opts);
+    let res = run(empty, opts);
     expect(res.grid[50 * W + 50]).toBe(0);
 
-    // 2nd & 3rd consecutive frames commit the stationary mark
-    engine.process(withTransient, CAM_W, CAM_H, identityH, zero, zero, zero, {
-      workload: 0, sepMode: 1, satThresh: 72, valThresh: 195, persistFrames: 3, useArmMask: false, denoise: false,
-    });
-    res = engine.process(withTransient, CAM_W, CAM_H, identityH, zero, zero, zero, {
-      workload: 0, sepMode: 1, satThresh: 72, valThresh: 195, persistFrames: 3, useArmMask: false, denoise: false,
-    });
+    // Stationary for 3 consecutive frames -> latched
+    run(inked, opts);
+    run(inked, opts);
+    res = run(inked, opts);
     expect(res.grid[50 * W + 50]).toBe(1);
+    expect(res.plotterMask[60 * W + 102]).toBe(255);
 
-    // Now cover that area with armMask while passing an empty frame: committed wall must stay frozen!
-    res = engine.process(empty, CAM_W, CAM_H, identityH, zero, armMask, zero, {
-      workload: 0, sepMode: 1, satThresh: 72, valThresh: 195, persistFrames: 3, useArmMask: true, denoise: false,
-    });
+    // Arm, clamp and hand cover the ink for many frames: it must never be erased
+    const occluded = frame();
+    rect(occluded, 30, 30, 110, 50, BLACK_ARM);
+    rect(occluded, 30, 50, 110, 56, WHITE_CLAMP);
+    rect(occluded, 30, 56, 110, 90, SKIN);
+    for (let i = 0; i < 20; i++) res = run(occluded, opts);
     expect(res.grid[50 * W + 50]).toBe(1);
+    expect(res.plotterMask[60 * W + 102]).toBe(255);
+    // ...and the hand itself never became ink
+    expect(res.grid[70 * W + 80]).toBe(0);
+    expect(res.plotterMask[70 * W + 80]).toBe(0);
+
+    // A new mapping (homography change) clears latched ink
+    const shifted = solveHomography(
+      [[1, 0], [W, 0], [W, H], [0, H]] as QuadPoints,
+      [[0, 0], [W, 0], [W, H], [0, H]] as QuadPoints,
+    );
+    res = engine.process(empty, W, H, shifted, { workload: 0, ...opts });
+    expect(res.grid[50 * W + 50]).toBe(0);
   });
 
-  it('extracts thick ink blob centroid as a Gravity Well in Workload 2 and runs under 10 ms at 240x360', () => {
-    const frame = makeWhiteFrame();
-    // Paint a thick purple circle centered at (120 px, 180 px) = (30 mm, 45 mm), radius 20 px (5 mm)
+  it('extracts a red ink blob as a Gravity Well in Workload 2 and runs under 10 ms at 240x360', () => {
+    const f = frame();
+    // Thick red blob centered at (120 px, 180 px) = (30 mm, 45 mm), radius 20 px (5 mm)
     for (let y = 155; y <= 205; y++) {
       for (let x = 95; x <= 145; x++) {
-        if (Math.hypot(x - 120, y - 180) <= 20) {
-          const p = (y * CAM_W + x) * 4;
-          frame[p] = 124; frame[p + 1] = 58; frame[p + 2] = 237; frame[p + 3] = 255;
-        }
+        if (Math.hypot(x - 120, y - 180) <= 20) f.set([...HUMAN_RED, 255], (y * W + x) * 4);
       }
     }
-    const zero = new Uint8Array(W * H);
     engine.resetPersistence();
-    const res = engine.process(frame, CAM_W, CAM_H, identityH, zero, zero, zero, {
-      workload: 2,
-      sepMode: 1,
-      satThresh: 72,
-      valThresh: 195,
-      persistFrames: 1,
-      useArmMask: false,
-      denoise: true,
-    });
+    const res = run(f, { workload: 2 });
 
     expect(res.wells.length).toBe(1);
     expect(res.wells[0].x).toBeCloseTo(30.0, 0);

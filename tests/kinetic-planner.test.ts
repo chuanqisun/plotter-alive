@@ -72,6 +72,9 @@ async function createEngine(): Promise<WatSimdCVEngine> {
   return engine;
 }
 
+const HUMAN_RED: [number, number, number] = [200, 30, 30];
+const PLOTTER_BLUE: [number, number, number] = [10, 32, 144];
+
 const DEFAULT_CFG: PlannerConfig = {
   workload: 0,
   segmentMm: 2.0,
@@ -83,13 +86,10 @@ describe('Kinetic Planner + WAT SIMD128 CV End-to-End Guarantees', () => {
   it('never tunnels through a thin 2mm horizontal or diagonal drawn barrier', async () => {
     const engine = await createEngine();
     const frame = makeWhiteFrame();
-    // Draw a full-width 2mm blue barrier across y = 45 mm
-    drawThickSegment(frame, 0, 45, 60, 45, 2.0, [29, 78, 216]);
+    // Draw a full-width 2mm red barrier across y = 45 mm
+    drawThickSegment(frame, 0, 45, 60, 45, 2.0, HUMAN_RED);
 
-    const z = new Uint8Array(W * H);
-    const cv = engine.process(frame, W, H, H_ID, z, z, z, {
-      workload: 0, sepMode: 0, satThresh: 68, valThresh: 175, persistFrames: 1, useArmMask: false, denoise: true,
-    });
+    const cv = engine.process(frame, W, H, H_ID, { workload: 0, persistFrames: 1 });
 
     // Launch downward directly toward the barrier from multiple angles (including grazing)
     for (const [vx, vy] of [[0.0, 1.0], [0.7, 0.7], [0.95, 0.31], [-0.4, 0.91]]) {
@@ -107,11 +107,8 @@ describe('Kinetic Planner + WAT SIMD128 CV End-to-End Guarantees', () => {
     const engine = await createEngine();
     const frame = makeWhiteFrame();
     // Vertical barrier at x = 57 mm (px = 228) so right-edge tail x = 233..238 has positive +X normal
-    drawThickSegment(frame, 57, 10, 57, 80, 2.0, [29, 78, 216]);
-    const z = new Uint8Array(W * H);
-    const cv = engine.process(frame, W, H, H_ID, z, z, z, {
-      workload: 0, sepMode: 0, satThresh: 68, valThresh: 175, persistFrames: 1, useArmMask: false, denoise: true,
-    });
+    drawThickSegment(frame, 57, 10, 57, 80, 2.0, HUMAN_RED);
+    const cv = engine.process(frame, W, H, H_ID, { workload: 0, persistFrames: 1 });
 
     const row = 180 * W;
     for (let x = 233; x <= 238; x++) {
@@ -123,12 +120,9 @@ describe('Kinetic Planner + WAT SIMD128 CV End-to-End Guarantees', () => {
   it('cleanly lifts pen and escapes when buried inside a solid drawn obstacle', async () => {
     const engine = await createEngine();
     const frame = makeWhiteFrame();
-    // Large 12mm solid blue blob centered at (30, 45)
-    drawDisk(frame, 30, 45, 6.0, [29, 78, 216]);
-    const z = new Uint8Array(W * H);
-    const cv = engine.process(frame, W, H, H_ID, z, z, z, {
-      workload: 0, sepMode: 0, satThresh: 68, valThresh: 175, persistFrames: 1, useArmMask: false, denoise: true,
-    });
+    // Large 12mm solid red blob centered at (30, 45)
+    drawDisk(frame, 30, 45, 6.0, HUMAN_RED);
+    const cv = engine.process(frame, W, H, H_ID, { workload: 0, persistFrames: 1 });
 
     // Simulate a pen that was already down when human drew a solid blob over it
     const state = createPlannerState(30, 45, 0.7, 0.7);
@@ -148,15 +142,12 @@ describe('Kinetic Planner + WAT SIMD128 CV End-to-End Guarantees', () => {
     const engine = await createEngine();
     const frame = makeWhiteFrame();
     // Sealed 6x6mm red prison centered at (30, 45)
-    drawThickSegment(frame, 27, 42, 33, 42, 2.0, [220, 38, 38]);
-    drawThickSegment(frame, 33, 42, 33, 48, 2.0, [220, 38, 38]);
-    drawThickSegment(frame, 33, 48, 27, 48, 2.0, [220, 38, 38]);
-    drawThickSegment(frame, 27, 48, 27, 42, 2.0, [220, 38, 38]);
+    drawThickSegment(frame, 27, 42, 33, 42, 2.0, HUMAN_RED);
+    drawThickSegment(frame, 33, 42, 33, 48, 2.0, HUMAN_RED);
+    drawThickSegment(frame, 33, 48, 27, 48, 2.0, HUMAN_RED);
+    drawThickSegment(frame, 27, 48, 27, 42, 2.0, HUMAN_RED);
 
-    const z = new Uint8Array(W * H);
-    const cv = engine.process(frame, W, H, H_ID, z, z, z, {
-      workload: 0, sepMode: 0, satThresh: 68, valThresh: 175, persistFrames: 1, useArmMask: false, denoise: true,
-    });
+    const cv = engine.process(frame, W, H, H_ID, { workload: 0, persistFrames: 1 });
 
     const state = createPlannerState(30, 45, 0.8, 0.6);
     state.penDown = true;
@@ -177,32 +168,14 @@ describe('Kinetic Planner + WAT SIMD128 CV End-to-End Guarantees', () => {
     expect(Math.abs(state.vy)).toBeGreaterThan(0.05);
   });
 
-  it('preserves Workload 2 gravity wells when a black plotter line slices directly across the blob', async () => {
+  it('preserves Workload 2 gravity wells when a blue plotter line slices directly across the blob', async () => {
     const engine = await createEngine();
     const frame = makeWhiteFrame();
-    // Purple gravity well centered at (30, 45), radius 5mm
-    drawDisk(frame, 30, 45, 5.0, [124, 58, 237]);
-    // Thin 0.4mm black plotter orbit slicing right through its center
-    drawThickSegment(frame, 18, 35, 42, 55, 0.4, [15, 15, 15]);
-
-    const traj = new Uint8Array(W * H);
-    // Trajectory mask covers the black plotter line
-    for (let s = 0; s <= 120; s++) {
-      const t = s / 120;
-      const cx = Math.round((18 + 24 * t) * PX_PER_MM);
-      const cy = Math.round((35 + 20 * t) * PX_PER_MM);
-      for (let dy = -6; dy <= 6; dy++) {
-        for (let dx = -6; dx <= 6; dx++) {
-          const x = cx + dx;
-          const y = cy + dy;
-          if (x >= 0 && x < W && y >= 0 && y < H) traj[y * W + x] = 255;
-        }
-      }
-    }
-    const z = new Uint8Array(W * H);
-    const cv = engine.process(frame, W, H, H_ID, traj, z, z, {
-      workload: 2, sepMode: 0, satThresh: 68, valThresh: 175, persistFrames: 1, useArmMask: false, denoise: true,
-    });
+    // Red human gravity well centered at (30, 45), radius 5mm
+    drawDisk(frame, 30, 45, 5.0, HUMAN_RED);
+    // Thin 0.4mm blue plotter orbit slicing right through its center (occludes the red ink)
+    drawThickSegment(frame, 18, 35, 42, 55, 0.4, PLOTTER_BLUE);
+    const cv = engine.process(frame, W, H, H_ID, { workload: 2, persistFrames: 1 });
 
     expect(cv.wells.length).toBe(1);
     expect(Math.abs(cv.wells[0].x - 30)).toBeLessThan(1.5);

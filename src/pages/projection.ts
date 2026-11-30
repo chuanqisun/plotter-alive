@@ -4,6 +4,7 @@ import {
   computeReprojectionError,
   distortPoint,
   getCameraFocus,
+  getInkColors,
   loadCalibration,
   populateCameraSelect,
   projectPoint,
@@ -13,6 +14,7 @@ import {
   type CameraIntrinsics,
   type QuadPoints,
 } from '../cv/index.ts';
+import { mountFocusControl } from '../ui/focus-control.ts';
 import { mountNav, setNavStatus } from '../ui/nav.ts';
 
 mountNav('projection', '// fixed-camera 4-corner perspective mapping');
@@ -51,7 +53,7 @@ const SIM_BARREL_INTR: CameraIntrinsics = {
 let cal = loadCalibration();
 const camMgr = new CameraManager();
 const engine = new WatSimdCVEngine();
-const zeroMask = new Uint8Array(W * H);
+const focusCtl = mountFocusControl({ camMgr, getDeviceId: () => selCamera.value, getCal: () => cal });
 
 let dragIdx = -1;
 let pickStep = -1; // 0..3 when clicking 4 corners sequentially
@@ -236,6 +238,7 @@ async function switchCamera(deviceId: string): Promise<void> {
     }
   }
   cal.cameraDeviceId = selCamera.value;
+  focusCtl.refresh();
 }
 
 selCamera.onchange = () => { void switchCamera(selCamera.value); };
@@ -246,11 +249,13 @@ btnRefreshCams.onclick = async () => {
 (document.getElementById('btnSave') as HTMLButtonElement).onclick = () => {
   cal.useIntrinsics = chkUseIntr.checked;
   saveCalibration(cal);
-  statusMsg.textContent = 'Saved projection quad & camera to localStorage (active in Studio & CV Sandbox).';
+  statusMsg.textContent = 'Saved projection quad, camera & focus to localStorage (active in Studio & CV Sandbox).';
+  focusCtl.markSaved();
 };
 (document.getElementById('btnReset') as HTMLButtonElement).onclick = () => {
   cal = resetCalibration();
   statusMsg.textContent = 'Reset projection quad to defaults.';
+  focusCtl.refresh();
 };
 (document.getElementById('btnPrint') as HTMLButtonElement).onclick = () => window.print();
 
@@ -302,11 +307,11 @@ function loop(): void {
 [${Hmat[6].toFixed(6)}, ${Hmat[7].toFixed(6)}, ${Hmat[8].toFixed(2)}]`;
 
     if (engine.ready && raw) {
-      const res = engine.process(raw, CAM_W, CAM_H, Hmat, zeroMask, zeroMask, zeroMask, {
-        workload: 0, sepMode: 0, satThresh: cal.satThresh, valThresh: cal.valThresh,
-        persistFrames: 1, useArmMask: false, denoise: true, intrinsics: activeIntr,
+      const res = engine.process(raw, CAM_W, CAM_H, Hmat, {
+        workload: 0, inkColors: getInkColors(cal), persistFrames: cal.persistFrames, intrinsics: activeIntr,
       });
       wRgbCtx.putImageData(new ImageData(new Uint8ClampedArray(res.warpRgba), W, H), 0, 0);
+      focusCtl.updateSharpness(res.warpRgba, W, H);
       wMaskCtx.putImageData(new ImageData(new Uint8ClampedArray(res.visRgba), W, H), 0, 0);
     }
   } catch (e) {

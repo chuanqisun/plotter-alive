@@ -3,24 +3,20 @@
 import type { QuadPoints } from './homography.ts';
 import type { FocusSettings } from './camera.ts';
 import type { CameraIntrinsics } from './intrinsics.ts';
-import type { InkColorRefs, RGB } from './wasm-cv.ts';
+import { DEFAULT_INK_COLORS, DEFAULT_PERSIST_FRAMES, type InkColorRefs, type RGB } from './wasm-cv.ts';
 
 export interface CalibrationProfile {
   cameraDeviceId: string; // 'sim' or MediaDeviceInfo.deviceId
   simQuad: QuadPoints;
   webcamQuad: QuadPoints;
-  satThresh: number;
-  valThresh: number;
+  /** Consecutive frames an ink color must be seen before it latches (additive ink). */
   persistFrames: number;
-  trajDilationMm: number;
   endpointUrl: string;
   useIntrinsics: boolean;
   intrinsics: CameraIntrinsics | null;
-  /** Ink colors sampled from the webcam (rectified view). Null until sampled. */
-  plotterInkRgb: RGB | null;
-  humanInkRgb: RGB | null;
-  inkColorTolerance: number;
-  useInkColors: boolean;
+  /** Ink reference colors (rectified-view RGB); defaults = red human marker, blue plotter pen. */
+  plotterInkRgb: RGB;
+  humanInkRgb: RGB;
   /** Per-webcam focus settings keyed by MediaDeviceInfo.deviceId. */
   cameraFocus: Record<string, FocusSettings>;
 }
@@ -41,17 +37,12 @@ export const DEFAULT_CALIBRATION: CalibrationProfile = {
     [360, 342],
     [120, 342],
   ],
-  satThresh: 68,
-  valThresh: 175,
-  persistFrames: 3,
-  trajDilationMm: 1.8,
+  persistFrames: DEFAULT_PERSIST_FRAMES,
   endpointUrl: 'ws://localhost:1338',
   useIntrinsics: false,
   intrinsics: null,
-  plotterInkRgb: null,
-  humanInkRgb: null,
-  inkColorTolerance: 120,
-  useInkColors: true,
+  plotterInkRgb: [...DEFAULT_INK_COLORS.plotter],
+  humanInkRgb: [...DEFAULT_INK_COLORS.human],
   cameraFocus: {},
 };
 
@@ -59,7 +50,11 @@ export function loadCalibration(): CalibrationProfile {
   try {
     const raw = globalThis.localStorage?.getItem(STORAGE_KEY);
     if (!raw) return structuredClone(DEFAULT_CALIBRATION);
-    return { ...structuredClone(DEFAULT_CALIBRATION), ...JSON.parse(raw) };
+    const cal: CalibrationProfile = { ...structuredClone(DEFAULT_CALIBRATION), ...JSON.parse(raw) };
+    // Older profiles stored unsampled ink colors as null
+    cal.plotterInkRgb ??= [...DEFAULT_INK_COLORS.plotter];
+    cal.humanInkRgb ??= [...DEFAULT_INK_COLORS.human];
+    return cal;
   } catch {
     return structuredClone(DEFAULT_CALIBRATION);
   }
@@ -92,11 +87,9 @@ export function getCameraFocus(cal: CalibrationProfile, deviceId: string): Focus
   return cal.cameraFocus?.[deviceId] ?? null;
 }
 
-/** Returns sampled ink color refs ONLY if both colors were sampled and the feature is enabled. */
-export function getActiveInkColors(cal: CalibrationProfile): InkColorRefs | null {
-  return cal.useInkColors && cal.plotterInkRgb && cal.humanInkRgb
-    ? { plotter: cal.plotterInkRgb, human: cal.humanInkRgb, tolerance: cal.inkColorTolerance }
-    : null;
+/** Ink reference colors for the CV pipeline. */
+export function getInkColors(cal: CalibrationProfile): InkColorRefs {
+  return { plotter: cal.plotterInkRgb, human: cal.humanInkRgb };
 }
 
 export function exportIntrinsicsJson(intr: CameraIntrinsics): string {

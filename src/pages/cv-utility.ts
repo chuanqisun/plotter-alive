@@ -2,7 +2,8 @@ import {
   CameraManager,
   WatSimdCVEngine,
   computeReprojectionError,
-  getActiveInkColors,
+  DEFAULT_INK_COLORS,
+  getInkColors,
   getCameraFocus,
   getActiveIntrinsics,
   loadCalibration,
@@ -12,7 +13,6 @@ import {
   saveCalibration,
   solveHomography,
   type CVResult,
-  type InkSepMode,
   type QuadPoints,
   type WorkloadId,
 } from '../cv/index.ts';
@@ -30,9 +30,6 @@ const selCamera = document.getElementById('selCamera') as HTMLSelectElement;
 const btnRefreshCams = document.getElementById('btnRefreshCams') as HTMLButtonElement;
 const selRes = document.getElementById('selRes') as HTMLSelectElement;
 const selWorkload = document.getElementById('selWorkload') as HTMLSelectElement;
-const selSep = document.getElementById('selSep') as HTMLSelectElement;
-const rngSat = document.getElementById('rngSat') as HTMLInputElement;
-const rngVal = document.getElementById('rngVal') as HTMLInputElement;
 const rngPersist = document.getElementById('rngPersist') as HTMLInputElement;
 const chkDenoise = document.getElementById('chkDenoise') as HTMLInputElement;
 const chkNormals = document.getElementById('chkNormals') as HTMLInputElement;
@@ -43,16 +40,7 @@ const assertOut = document.getElementById('assertOut') as HTMLPreElement;
 const benchStatus = document.getElementById('benchStatus') as HTMLSpanElement;
 const btnSamplePlotter = document.getElementById('btnSamplePlotter') as HTMLButtonElement;
 const btnSampleHuman = document.getElementById('btnSampleHuman') as HTMLButtonElement;
-const rngInkTol = document.getElementById('rngInkTol') as HTMLInputElement;
-const chkInkColors = document.getElementById('chkInkColors') as HTMLInputElement;
 const inkStatus = document.getElementById('inkStatus') as HTMLSpanElement;
-const chkManualFocus = document.getElementById('chkManualFocus') as HTMLInputElement;
-const rngFocus = document.getElementById('rngFocus') as HTMLInputElement;
-const btnFocusMinus = document.getElementById('btnFocusMinus') as HTMLButtonElement;
-const btnFocusPlus = document.getElementById('btnFocusPlus') as HTMLButtonElement;
-const valFocus = document.getElementById('valFocus') as HTMLSpanElement;
-const valSharp = document.getElementById('valSharp') as HTMLElement;
-const focusStatus = document.getElementById('focusStatus') as HTMLSpanElement;
 
 const CAM_W = 480;
 const CAM_H = 360;
@@ -64,11 +52,7 @@ const cal = loadCalibration();
 const camMgr = new CameraManager();
 const engine = new WatSimdCVEngine();
 
-rngSat.value = String(cal.satThresh);
-rngVal.value = String(cal.valThresh);
 rngPersist.value = String(cal.persistFrames);
-(document.getElementById('valSat') as HTMLElement).textContent = rngSat.value;
-(document.getElementById('valVal') as HTMLElement).textContent = rngVal.value;
 (document.getElementById('valPersist') as HTMLElement).textContent = rngPersist.value;
 chkIntr.checked = cal.useIntrinsics && Boolean(cal.intrinsics);
 chkIntr.disabled = !cal.intrinsics;
@@ -76,7 +60,7 @@ chkIntr.disabled = !cal.intrinsics;
 // ---------------------------------------------------------------------------
 // Ink color sampling: arm a target (plotter / human), then drag a circle on the
 // RECTIFIED RGB canvas (center = press point, radius = drag distance).
-// Ink color fields persist immediately without saving the other (unsaved) tuning sliders.
+// Ink colors persist immediately (without saving other unsaved tuning) and reset the ink latch.
 // ---------------------------------------------------------------------------
 type InkTarget = 'plotter' | 'human';
 let sampleTarget: InkTarget | null = null;
@@ -87,9 +71,8 @@ function persistInkColors(): void {
   const stored = loadCalibration();
   stored.plotterInkRgb = cal.plotterInkRgb;
   stored.humanInkRgb = cal.humanInkRgb;
-  stored.inkColorTolerance = cal.inkColorTolerance;
-  stored.useInkColors = cal.useInkColors;
   saveCalibration(stored);
+  engine.resetPersistence();
 }
 
 function renderInkUi(): void {
@@ -97,15 +80,12 @@ function renderInkUi(): void {
     const key = target === 'plotter' ? 'Plotter' : 'Human';
     const sw = document.getElementById(`sw${key}`) as HTMLSpanElement;
     const txt = document.getElementById(`txt${key}`) as HTMLSpanElement;
-    sw.style.background = rgb ? rgbToHex(rgb) : '';
-    txt.textContent = rgb ? `${rgbToHex(rgb)} (${rgb.join(',')})` : 'not sampled';
+    sw.style.background = rgbToHex(rgb);
+    txt.textContent = `${rgbToHex(rgb)} (${rgb.join(',')})`;
   }
   btnSamplePlotter.classList.toggle('active', sampleTarget === 'plotter');
   btnSampleHuman.classList.toggle('active', sampleTarget === 'human');
   rgbCanvas.classList.toggle('sampling', sampleTarget !== null);
-  rngInkTol.value = String(cal.inkColorTolerance);
-  (document.getElementById('valInkTol') as HTMLElement).textContent = rngInkTol.value;
-  chkInkColors.checked = cal.useInkColors;
 }
 
 function armSampling(target: InkTarget): void {
@@ -146,32 +126,28 @@ rgbCanvas.addEventListener('pointerup', () => {
   dragCircle = null;
   if (!rgb) return;
   if (sampleTarget === 'plotter') cal.plotterInkRgb = rgb; else cal.humanInkRgb = rgb;
-  inkStatus.textContent = `Saved ${sampleTarget.toUpperCase()} ink ${rgbToHex(rgb)}.` +
-    (cal.plotterInkRgb && cal.humanInkRgb ? '' : ' Sample the other ink to activate color refs.');
+  inkStatus.textContent = `Saved ${sampleTarget.toUpperCase()} ink ${rgbToHex(rgb)}.`;
   sampleTarget = null;
   persistInkColors();
   renderInkUi();
 });
 
-rngInkTol.oninput = () => {
-  cal.inkColorTolerance = Number(rngInkTol.value);
-  (document.getElementById('valInkTol') as HTMLElement).textContent = rngInkTol.value;
-};
-rngInkTol.onchange = persistInkColors;
-chkInkColors.onchange = () => { cal.useInkColors = chkInkColors.checked; persistInkColors(); };
-(document.getElementById('btnClearInk') as HTMLButtonElement).onclick = () => {
-  cal.plotterInkRgb = null;
-  cal.humanInkRgb = null;
+(document.getElementById('btnDefaultInk') as HTMLButtonElement).onclick = () => {
+  cal.plotterInkRgb = [...DEFAULT_INK_COLORS.plotter];
+  cal.humanInkRgb = [...DEFAULT_INK_COLORS.human];
   sampleTarget = null;
   persistInkColors();
-  inkStatus.textContent = 'Cleared ink colors (falling back to SAT/VAL chroma heuristic).';
+  inkStatus.textContent = 'Restored default ink colors (red human, blue plotter).';
   renderInkUi();
+};
+(document.getElementById('btnResetLatch') as HTMLButtonElement).onclick = () => {
+  engine.resetPersistence();
+  inkStatus.textContent = 'Cleared latched ink (start of a new drawing).';
 };
 renderInkUi();
 
 let w = 240;
 let h = 360;
-let zeroMask = new Uint8Array(w * h);
 
 function configureRes(): void {
   const [nw, nh] = selRes.value.split('x').map(Number);
@@ -180,7 +156,6 @@ function configureRes(): void {
   rgbCanvas.style.width = '200px'; rgbCanvas.style.height = '300px';
   fieldCanvas.width = w; fieldCanvas.height = h;
   fieldCanvas.style.width = '200px'; fieldCanvas.style.height = '300px';
-  zeroMask = new Uint8Array(w * h);
   if (engine.ready) engine.configure(w, h);
 }
 
@@ -199,13 +174,25 @@ function makeSimFrame(nowMs: number): Uint8ClampedArray {
   const cy = (tl[1] + tr[1] + br[1] + bl[1]) / 4;
   const phase = Math.sin(nowMs * 0.0015) * 14;
 
-  // Blue curved obstacle
-  rawCtx.strokeStyle = '#1d4ed8';
+  // Red human ink: curved stroke + a thick blob (gravity well in W3)
+  rawCtx.strokeStyle = '#c81e1e';
   rawCtx.lineWidth = 7;
   rawCtx.beginPath(); rawCtx.arc(cx, cy - 10, 62, -2.2, -0.9); rawCtx.stroke();
-  // Animated purple gravity well blob
-  rawCtx.fillStyle = '#7c3aed';
-  rawCtx.beginPath(); rawCtx.arc(cx + 24 + phase, cy + 42, 20, 0, Math.PI * 2); rawCtx.fill();
+  rawCtx.fillStyle = '#c81e1e';
+  rawCtx.beginPath(); rawCtx.arc(cx + 24, cy + 42, 20, 0, Math.PI * 2); rawCtx.fill();
+  // Blue plotter ink
+  rawCtx.strokeStyle = '#0a2090';
+  rawCtx.lineWidth = 2;
+  rawCtx.beginPath(); rawCtx.moveTo(cx - 70, cy + 90); rawCtx.lineTo(cx + 60, cy - 60); rawCtx.stroke();
+  // Moving black arm + white clamp + skin-toned hand occluding the paper (must never latch)
+  const ax = cx + phase * 4;
+  rawCtx.strokeStyle = '#151515';
+  rawCtx.lineWidth = 16;
+  rawCtx.beginPath(); rawCtx.moveTo(cx - 160, cy + 160); rawCtx.lineTo(ax, cy + 10); rawCtx.stroke();
+  rawCtx.fillStyle = '#f4f4f2';
+  rawCtx.fillRect(ax - 9, cy + 1, 18, 18);
+  rawCtx.fillStyle = '#d9a184';
+  rawCtx.beginPath(); rawCtx.ellipse(cx + 110 - phase * 3, cy - 90, 26, 18, 0.4, 0, Math.PI * 2); rawCtx.fill();
   return new Uint8ClampedArray(rawCtx.getImageData(0, 0, CAM_W, CAM_H).data);
 }
 
@@ -222,100 +209,8 @@ async function switchCamera(deviceId: string): Promise<void> {
     }
   }
   cal.cameraDeviceId = selCamera.value;
-  refreshFocusUi();
 }
 
-// ---------------------------------------------------------------------------
-// Manual focus (Chromium Image Capture constraints: focusMode + focusDistance).
-// Changes apply live; SAVE TUNING persists them per webcam deviceId.
-// ---------------------------------------------------------------------------
-let focusApplying = false;
-let focusPending: { manual: boolean; distance: number } | null = null;
-
-function setFocusControlsEnabled(enabled: boolean): void {
-  chkManualFocus.disabled = !enabled;
-  const manualOn = enabled && chkManualFocus.checked;
-  rngFocus.disabled = !manualOn;
-  btnFocusMinus.disabled = !manualOn;
-  btnFocusPlus.disabled = !manualOn;
-}
-
-function refreshFocusUi(): void {
-  const caps = selCamera.value === 'sim' ? null : camMgr.getFocusCapabilities();
-  if (!caps || !caps.supportsManual) {
-    chkManualFocus.checked = false;
-    setFocusControlsEnabled(false);
-    valFocus.textContent = '—';
-    focusStatus.textContent = selCamera.value === 'sim'
-      ? 'Simulated camera has no focus.'
-      : 'Manual focus not supported by this camera/browser (needs Chrome/Edge and a UVC webcam).';
-    return;
-  }
-  rngFocus.min = String(caps.min);
-  rngFocus.max = String(caps.max);
-  rngFocus.step = String(caps.step);
-  const saved = getCameraFocus(cal, selCamera.value);
-  const state = camMgr.getFocusState();
-  chkManualFocus.checked = state.mode === 'manual' || Boolean(saved?.manual);
-  rngFocus.value = String(state.distance ?? saved?.distance ?? caps.min);
-  valFocus.textContent = rngFocus.value;
-  setFocusControlsEnabled(true);
-  focusStatus.textContent = saved
-    ? `Saved: ${saved.manual ? `MANUAL @ ${saved.distance}` : 'AUTOFOCUS'} (range ${caps.min}..${caps.max}).`
-    : `Camera focus range ${caps.min}..${caps.max}. Not saved yet.`;
-}
-
-async function applyFocusFromUi(): Promise<void> {
-  const req = { manual: chkManualFocus.checked, distance: Number(rngFocus.value) };
-  valFocus.textContent = rngFocus.value;
-  // Coalesce rapid slider input: only the latest request is applied after the current one finishes.
-  if (focusApplying) { focusPending = req; return; }
-  focusApplying = true;
-  let next: typeof req | null = req;
-  while (next) {
-    focusPending = null;
-    const ok = await camMgr.applyFocus(next);
-    if (ok) {
-      cal.cameraFocus = { ...cal.cameraFocus, [selCamera.value]: next };
-      focusStatus.textContent = `${next.manual ? `MANUAL @ ${next.distance}` : 'AUTOFOCUS'} (unsaved — press SAVE TUNING).`;
-    } else {
-      focusStatus.textContent = 'Camera rejected the focus setting.';
-    }
-    next = focusPending;
-  }
-  focusApplying = false;
-}
-
-chkManualFocus.onchange = () => {
-  if (chkManualFocus.checked) {
-    // Start manual mode from the distance autofocus last settled on, so the image doesn't jump.
-    const d = camMgr.getFocusState().distance;
-    if (d !== null) rngFocus.value = String(d);
-  }
-  setFocusControlsEnabled(true);
-  void applyFocusFromUi();
-};
-rngFocus.oninput = () => { void applyFocusFromUi(); };
-const nudgeFocus = (dir: number) => {
-  rngFocus.value = String(Number(rngFocus.value) + dir * Number(rngFocus.step || 1));
-  void applyFocusFromUi();
-};
-btnFocusMinus.onclick = () => nudgeFocus(-1);
-btnFocusPlus.onclick = () => nudgeFocus(1);
-
-/** Variance of the 4-neighbour Laplacian on the green channel (higher = sharper). */
-function sharpness(rgba: Uint8ClampedArray, iw: number, ih: number): number {
-  let sum = 0, sumSq = 0, n = 0;
-  for (let y = 1; y < ih - 1; y += 2) {
-    for (let x = 1; x < iw - 1; x += 2) {
-      const i = (y * iw + x) * 4 + 1;
-      const lap = 4 * rgba[i] - rgba[i - 4] - rgba[i + 4] - rgba[i - iw * 4] - rgba[i + iw * 4];
-      sum += lap; sumSq += lap * lap; n++;
-    }
-  }
-  return n ? sumSq / n - (sum / n) ** 2 : 0;
-}
-let sharpEma = 0;
 
 selCamera.onchange = () => { void switchCamera(selCamera.value); };
 btnRefreshCams.onclick = async () => {
@@ -330,18 +225,12 @@ const bind = (el: HTMLInputElement, id: string, fn: (v: number) => void) => {
     fn(v);
   };
 };
-bind(rngSat, 'valSat', (v) => { cal.satThresh = v; });
-bind(rngVal, 'valVal', (v) => { cal.valThresh = v; });
 bind(rngPersist, 'valPersist', (v) => { cal.persistFrames = v; });
 
 (document.getElementById('btnSaveTuning') as HTMLButtonElement).onclick = () => {
   cal.useIntrinsics = chkIntr.checked;
   saveCalibration(cal);
   benchStatus.textContent = 'Saved optical tuning to localStorage.';
-  if (selCamera.value !== 'sim' && cal.cameraFocus[selCamera.value]) {
-    const f = cal.cameraFocus[selCamera.value];
-    focusStatus.textContent = `Saved: ${f.manual ? `MANUAL @ ${f.distance}` : 'AUTOFOCUS'} for this camera.`;
-  }
 };
 
 // 120-frame stress matrix + correctness assertions
@@ -370,14 +259,11 @@ bind(rngPersist, 'valPersist', (v) => { cal.persistFrames = v; });
   for (const c of cases) {
     engine.configure(c.w, c.h);
     const Hmat = solveHomography(quad, [[0, 0], [c.w, 0], [c.w, c.h], [0, c.h]]);
-    const z = new Uint8Array(c.w * c.h);
     const totals: number[] = [];
     let sw = 0, sc = 0, sf = 0;
     let lastRes = null;
     for (let i = -5; i < iters; i++) {
-      const r = engine.process(frame, CAM_W, CAM_H, Hmat, z, z, z, {
-        workload: c.wl, sepMode: 0, satThresh: 68, valThresh: 175, persistFrames: 1, useArmMask: false, denoise: true,
-      });
+      const r = engine.process(frame, CAM_W, CAM_H, Hmat, { workload: c.wl, persistFrames: 1 });
       lastRes = r;
       if (i >= 0) { totals.push(r.timings.totalMs); sw += r.timings.warpMs; sc += r.timings.classifyMs; sf += r.timings.fieldsMs; }
     }
@@ -408,21 +294,14 @@ function loop(now: number): void {
 
     const q = selCamera.value === 'sim' ? cal.simQuad : cal.webcamQuad;
     const Hmat = solveHomography(q, [[0, 0], [w, 0], [w, h], [0, h]]);
-    const res = engine.process(raw, CAM_W, CAM_H, Hmat, zeroMask, zeroMask, zeroMask, {
+    const res = engine.process(raw, CAM_W, CAM_H, Hmat, {
       workload: Number(selWorkload.value) as WorkloadId,
-      sepMode: Number(selSep.value) as InkSepMode,
-      satThresh: cal.satThresh,
-      valThresh: cal.valThresh,
+      inkColors: getInkColors(cal),
       persistFrames: cal.persistFrames,
-      useArmMask: false,
       denoise: chkDenoise.checked,
       intrinsics: chkIntr.checked ? getActiveIntrinsics(cal) : null,
-      inkColors: getActiveInkColors(cal),
     });
     lastRes = res;
-    // Smoothed sharpness of the rectified paper view (tune focus to maximize this)
-    sharpEma = sharpEma * 0.8 + sharpness(res.warpRgba, w, h) * 0.2;
-    valSharp.textContent = sharpEma.toFixed(0);
 
     rgbCtx.putImageData(new ImageData(new Uint8ClampedArray(res.warpRgba), w, h), 0, 0);
     if (dragCircle) {
@@ -467,7 +346,7 @@ function loop(now: number): void {
     }
 
     liveCvStats.textContent =
-`CV TOTAL : ${res.timings.totalMs.toFixed(2)} ms (${(1000 / Math.max(0.05, res.timings.totalMs)).toFixed(0)} FPS) | INTRINSICS: ${chkIntr.checked ? 'ON' : 'OFF'} | INK REFS: ${getActiveInkColors(cal) ? 'ON' : 'OFF'}
+`CV TOTAL : ${res.timings.totalMs.toFixed(2)} ms (${(1000 / Math.max(0.05, res.timings.totalMs)).toFixed(0)} FPS) | INTRINSICS: ${chkIntr.checked ? 'ON' : 'OFF'} 
 STAGES   : warp=${res.timings.warpMs.toFixed(2)}ms | classify=${res.timings.classifyMs.toFixed(2)}ms | sdf+morph=${res.timings.fieldsMs.toFixed(2)}ms
 WELLS    : ${res.wells.map((gw) => `(${gw.x.toFixed(1)},${gw.y.toFixed(1)}mm m=${gw.mass.toFixed(1)})`).join(' ') || 'none'}`;
   }

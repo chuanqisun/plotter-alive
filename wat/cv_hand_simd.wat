@@ -5,8 +5,8 @@
 ;; Implements the complete Line-us real-time CV pipeline with zero runtime,
 ;; zero heap allocations, zero bounds-check branches, and hand-scheduled v128:
 ;;   1. build_homography_lut + remap_lut_fast (branchless 4x-unrolled word gather)
-;;   2. classify_ink_simd (16px/iter fused RGBA->chroma/val + sampled ink color refs + traj mask
-;;                         + arm freeze + persistence)
+;;   2. classify_ink_simd (16px/iter color segmentation of human & plotter ink by saturation
+;;                         + hue, then an additive per-pixel latch)
 ;;   3. erode_3x3_simd / dilate_3x3_simd (16px/iter separable v128.and / v128.or)
 ;;   4. build_fields_simd:
 ;;        - denoise opening (SIMD128)
@@ -27,8 +27,7 @@
   ;; --- Exported static pointer accessors (64KB-aligned) ---
   (func (export "ptr_cam_rgba")      (result i32) (i32.const 0x000000))
   (func (export "ptr_warp_rgba")     (result i32) (i32.const 0x130000))
-  (func (export "ptr_traj_mask")     (result i32) (i32.const 0x290000))
-  (func (export "ptr_arm_mask")      (result i32) (i32.const 0x2F0000))
+  (func (export "ptr_plotter_mask")  (result i32) (i32.const 0x2F0000))
   (func (export "ptr_hardened_mask") (result i32) (i32.const 0x350000))
   (func (export "ptr_obstacle_grid") (result i32) (i32.const 0x410000))
   (func (export "ptr_dist_u16")      (result i32) (i32.const 0x590000))
@@ -39,7 +38,9 @@
   (func (export "ptr_wells_out")     (result i32) (i32.const 0xD20000))
 
   ;; Internal buffer addresses:
-  ;;   PERSIST_BUF = 0x3B0000
+  ;;   PERSIST_P   = 0x290000  (plotter ink latch counters)
+  ;;   PLOTTER_MASK= 0x2F0000  (latched plotter ink, 0/255)
+  ;;   PERSIST_H   = 0x3B0000  (human ink latch counters)
   ;;   TMP_A       = 0x470000
   ;;   TMP_B       = 0x4D0000
   ;;   SCRATCH     = 0x530000
@@ -52,6 +53,8 @@
   ;; --------------------------------------------------------------------------
   (func (export "reset_persistence") (param $n i32)
     (memory.fill (i32.const 0x3B0000) (i32.const 0) (local.get $n))
+    (memory.fill (i32.const 0x290000) (i32.const 0) (local.get $n))
+    (memory.fill (i32.const 0x2F0000) (i32.const 0) (local.get $n))
   )
 
   ;; --------------------------------------------------------------------------
@@ -145,69 +148,74 @@
     )
   )
 
-  ;; u8x16 |a - b|
-  (func $absdiff (param $a v128) (param $b v128) (result v128)
-    (i8x16.sub (i8x16.max_u (local.get $a) (local.get $b)) (i8x16.min_u (local.get $a) (local.get $b))))
-  ;; u16x8 sum of the low / high 8 u8 lanes of three vectors
-  (func $sum3_lo (param $a v128) (param $b v128) (param $c v128) (result v128)
-    (i16x8.add (i16x8.add (i16x8.extend_low_i8x16_u (local.get $a)) (i16x8.extend_low_i8x16_u (local.get $b)))
-               (i16x8.extend_low_i8x16_u (local.get $c))))
-  (func $sum3_hi (param $a v128) (param $b v128) (param $c v128) (result v128)
-    (i16x8.add (i16x8.add (i16x8.extend_high_i8x16_u (local.get $a)) (i16x8.extend_high_i8x16_u (local.get $b)))
-               (i16x8.extend_high_i8x16_u (local.get $c))))
+  ;; Hue match of 8 pixels given opponent-color vectors (a = 2R-G-B, b = 2(G-B)) as i16x8.
+  ;; c_ab = [A,B]x4 (reference hue vector), c_bna = [B,-A]x4. Per pixel:
+  ;;   dot = a*A + b*B, cross = a*B - b*A ; match <=> |cross| < dot/4  (same hue within ~14 deg)
+  ;; Returns an i16x8 lane mask.
+  (func $hue_match8 (param $va v128) (param $vb v128) (param $c_ab v128) (param $c_bna v128) (result v128)
+    (local $ip v128)
+    (local.set $ip (i8x16.shuffle 0 1 16 17 2 3 18 19 4 5 20 21 6 7 22 23 (local.get $va) (local.get $vb)))
+    (local.set $va (i8x16.shuffle 8 9 24 25 10 11 26 27 12 13 28 29 14 15 30 31 (local.get $va) (local.get $vb)))
+    (i16x8.narrow_i32x4_s
+      (i32x4.lt_s (i32x4.abs (i32x4.dot_i16x8_s (local.get $ip) (local.get $c_bna)))
+                  (i32x4.shr_s (i32x4.dot_i16x8_s (local.get $ip) (local.get $c_ab)) (i32.const 2)))
+      (i32x4.lt_s (i32x4.abs (i32x4.dot_i16x8_s (local.get $va) (local.get $c_bna)))
+                  (i32x4.shr_s (i32x4.dot_i16x8_s (local.get $va) (local.get $c_ab)) (i32.const 2)))))
+
+  ;; Additive latch: counter 255 = latched forever (until reset_persistence).
+  ;; Otherwise +2 on observation (reaching pf latches), -1 (saturating) when not observed, so thin
+  ;; strokes that flicker in and out still latch if seen in > 1/3 of frames; transients decay.
+  (func $latch (param $prev v128) (param $obs v128) (param $c_pf v128) (result v128)
+    (local $inc v128)
+    (local.set $inc (i8x16.add_sat_u (local.get $prev) (i8x16.splat (i32.const 2))))
+    (local.set $inc (v128.or (local.get $inc) (i8x16.ge_u (local.get $inc) (local.get $c_pf))))
+    (v128.or
+      (i8x16.eq (local.get $prev) (i8x16.splat (i32.const 255)))
+      (v128.bitselect (local.get $inc)
+                      (i8x16.sub_sat_u (local.get $prev) (i8x16.splat (i32.const 1)))
+                      (local.get $obs))))
 
   ;; --------------------------------------------------------------------------
-  ;; classify_ink_simd(w, h, cv_mode, sat_thresh, val_thresh, persist_frames, use_arm_mask,
-;;                   use_ref, plotter_rgb, human_rgb, ref_tol)
-  ;; Hand-scheduled 16-pixel-wide WASM SIMD128 fused classifier:
-  ;;   - Deinterleaves 64 bytes (16 RGBA px) into R[16], G[16], B[16]
-  ;;   - Exact integer chroma/saturation/value test without division
-  ;;   - Optional sampled ink color references (0xRRGGBB): L1 RGB distance to plotter & human refs.
-;;     Human = within ref_tol of human ref AND closer to it than the plotter ref (replaces generic
-;;     chroma test); pixels within ref_tol of & closer to the plotter ref are never human.
-;;   - Trajectory mask subtraction + overhead arm occlusion freeze + temporal persistence
-  ;;   - Outputs binary mask (0 or 255) into TMP_A (0x470000)
+  ;; classify_ink_simd(w, h, human_a, human_b, plotter_a, plotter_b, sat_thresh, latch_count)
+  ;; 16 px/iter color segmentation of the rectified view (WARP_RGBA), i.e. a plain HSV-style test:
+  ;;   colored = chroma >= 20 && chroma/max > sat_thresh/256   (rejects paper, pencil, black arm, white clamp)
+  ;;   human   = colored && hue within ~14 deg of the human ink hue
+  ;;   plotter = colored && hue within ~14 deg of the plotter ink hue
+  ;; Hue is compared as the direction of the opponent-color vector (2R-G-B, 2(G-B)), which is
+  ;; unchanged when thin strokes blend with the gray paper. Reference vectors come from the host.
+  ;; Ink is additive: a pixel whose latch counter (+2 seen / -1 not seen) reaches latch_count latches permanently,
+  ;; so occluders (arm, clamp, hand, pen) can hide ink but never erase it, and transient
+  ;; colored occluders never latch.
+  ;; Outputs: latched human ink -> TMP_A (0x470000), latched plotter ink -> PLOTTER_MASK (0x2F0000).
   ;; --------------------------------------------------------------------------
   (func (export "classify_ink_simd")
-    (param $w i32) (param $h i32) (param $cv_mode i32)
-    (param $sat_thr i32) (param $val_thr i32) (param $pf i32) (param $use_arm i32)
-    (param $use_ref i32) (param $p_rgb i32) (param $h_rgb i32) (param $ref_tol i32)
+    (param $w i32) (param $h i32) (param $ha i32) (param $hb i32) (param $pa i32) (param $pb i32)
+    (param $sat_thr i32) (param $pf i32)
 
     (local $i i32) (local $n i32) (local $p i32)
     (local $q0 v128) (local $q1 v128) (local $q2 v128) (local $q3 v128)
     (local $vr v128) (local $vg v128) (local $vb v128)
-    (local $vmax v128) (local $vmin v128) (local $vchroma v128)
-    (local $vsat v128) (local $vink v128) (local $vcol v128)
-    (local $vnot_traj v128) (local $vhuman v128)
-    (local $varm v128) (local $vprev v128) (local $vnext v128)
-
-    ;; Hoisted SIMD128 constants
-    (local $c_val v128) (local $c_colval v128) (local $c_chr v128)
-    (local $c_sat16 v128) (local $c_one v128) (local $c_pf v128)
-    (local $c_pfm1 v128) (local $c_128 v128) (local $c_zero v128)
-    (local $c_pr v128) (local $c_pg v128) (local $c_pb v128)
-    (local $c_hr v128) (local $c_hg v128) (local $c_hb v128) (local $c_tol v128)
-    (local $dp0 v128) (local $dp1 v128) (local $dh0 v128) (local $dh1 v128) (local $vplot v128)
+    (local $vmax v128) (local $vchroma v128) (local $vcolored v128)
+    (local $a0 v128) (local $b0 v128) (local $a1 v128) (local $b1 v128)
+    (local $vh v128) (local $vp v128)
+    (local $c_hab v128) (local $c_hbna v128) (local $c_pab v128) (local $c_pbna v128)
+    (local $c_sat16 v128) (local $c_chr v128) (local $c_pf v128) (local $c_255 v128)
 
     (if (i32.lt_u (local.get $pf) (i32.const 1)) (then (local.set $pf (i32.const 1))))
+    (if (i32.gt_u (local.get $pf) (i32.const 254)) (then (local.set $pf (i32.const 254))))
     (local.set $n (i32.mul (local.get $w) (local.get $h)))
 
-    (local.set $c_val (i8x16.splat (local.get $val_thr)))
-    (local.set $c_colval (i8x16.splat (i32.const 235)))
-    (local.set $c_chr (i8x16.splat (i32.const 46)))
+    ;; Pack [A,B] / [B,-A] i16 pairs into i32 splats
+    (local.set $c_hab (i32x4.splat (i32.or (i32.and (local.get $ha) (i32.const 0xFFFF)) (i32.shl (local.get $hb) (i32.const 16)))))
+    (local.set $c_hbna (i32x4.splat (i32.or (i32.and (local.get $hb) (i32.const 0xFFFF))
+                                            (i32.shl (i32.sub (i32.const 0) (local.get $ha)) (i32.const 16)))))
+    (local.set $c_pab (i32x4.splat (i32.or (i32.and (local.get $pa) (i32.const 0xFFFF)) (i32.shl (local.get $pb) (i32.const 16)))))
+    (local.set $c_pbna (i32x4.splat (i32.or (i32.and (local.get $pb) (i32.const 0xFFFF))
+                                            (i32.shl (i32.sub (i32.const 0) (local.get $pa)) (i32.const 16)))))
     (local.set $c_sat16 (i16x8.splat (local.get $sat_thr)))
-    (local.set $c_one (i8x16.splat (i32.const 1)))
+    (local.set $c_chr (i8x16.splat (i32.const 19)))
     (local.set $c_pf (i8x16.splat (local.get $pf)))
-    (local.set $c_pfm1 (i8x16.splat (i32.sub (local.get $pf) (i32.const 1))))
-    (local.set $c_128 (i8x16.splat (i32.const 128)))
-    (local.set $c_zero (v128.const i32x4 0 0 0 0))
-    (local.set $c_pr (i8x16.splat (i32.shr_u (local.get $p_rgb) (i32.const 16))))
-    (local.set $c_pg (i8x16.splat (i32.shr_u (local.get $p_rgb) (i32.const 8))))
-    (local.set $c_pb (i8x16.splat (local.get $p_rgb)))
-    (local.set $c_hr (i8x16.splat (i32.shr_u (local.get $h_rgb) (i32.const 16))))
-    (local.set $c_hg (i8x16.splat (i32.shr_u (local.get $h_rgb) (i32.const 8))))
-    (local.set $c_hb (i8x16.splat (local.get $h_rgb)))
-    (local.set $c_tol (i16x8.splat (local.get $ref_tol)))
+    (local.set $c_255 (i8x16.splat (i32.const 255)))
 
     (local.set $i (i32.const 0))
     (local.set $p (i32.const 0x130000)) ;; WARP_RGBA
@@ -233,84 +241,49 @@
           (i8x16.shuffle 2 6 10 14 18 22 26 30 0 0 0 0 0 0 0 0 (local.get $q2) (local.get $q3))))
 
       (local.set $vmax (i8x16.max_u (i8x16.max_u (local.get $vr) (local.get $vg)) (local.get $vb)))
-      (local.set $vmin (i8x16.min_u (i8x16.min_u (local.get $vr) (local.get $vg)) (local.get $vb)))
-      (local.set $vchroma (i8x16.sub (local.get $vmax) (local.get $vmin)))
+      (local.set $vchroma (i8x16.sub (local.get $vmax)
+                            (i8x16.min_u (i8x16.min_u (local.get $vr) (local.get $vg)) (local.get $vb))))
 
-      ;; Exact saturation: (chroma << 8) > (vmax * sat_thr) using u16x8 SIMD
-      (local.set $vsat
+      ;; Saturated: (chroma << 8) > vmax * sat_thr (exact integer, no division) && chroma >= 20
+      (local.set $vcolored
+        (v128.and
+          (i8x16.narrow_i16x8_s
+            (i16x8.gt_u
+              (i16x8.shl (i16x8.extend_low_i8x16_u (local.get $vchroma)) (i32.const 8))
+              (i16x8.mul (i16x8.extend_low_i8x16_u (local.get $vmax)) (local.get $c_sat16)))
+            (i16x8.gt_u
+              (i16x8.shl (i16x8.extend_high_i8x16_u (local.get $vchroma)) (i32.const 8))
+              (i16x8.mul (i16x8.extend_high_i8x16_u (local.get $vmax)) (local.get $c_sat16))))
+          (i8x16.gt_u (local.get $vchroma) (local.get $c_chr))))
+
+      ;; Opponent-color hue vectors: a = 2R - G - B, b = 2(G - B)   (i16, low / high 8 lanes)
+      (local.set $q0 (i16x8.extend_low_i8x16_u (local.get $vg)))
+      (local.set $q1 (i16x8.extend_low_i8x16_u (local.get $vb)))
+      (local.set $a0 (i16x8.sub (i16x8.shl (i16x8.extend_low_i8x16_u (local.get $vr)) (i32.const 1))
+                                (i16x8.add (local.get $q0) (local.get $q1))))
+      (local.set $b0 (i16x8.shl (i16x8.sub (local.get $q0) (local.get $q1)) (i32.const 1)))
+      (local.set $q0 (i16x8.extend_high_i8x16_u (local.get $vg)))
+      (local.set $q1 (i16x8.extend_high_i8x16_u (local.get $vb)))
+      (local.set $a1 (i16x8.sub (i16x8.shl (i16x8.extend_high_i8x16_u (local.get $vr)) (i32.const 1))
+                                (i16x8.add (local.get $q0) (local.get $q1))))
+      (local.set $b1 (i16x8.shl (i16x8.sub (local.get $q0) (local.get $q1)) (i32.const 1)))
+
+      (local.set $vh (v128.and (local.get $vcolored)
         (i8x16.narrow_i16x8_s
-          (i16x8.gt_u
-            (i16x8.shl (i16x8.extend_low_i8x16_u (local.get $vchroma)) (i32.const 8))
-            (i16x8.mul (i16x8.extend_low_i8x16_u (local.get $vmax)) (local.get $c_sat16)))
-          (i16x8.gt_u
-            (i16x8.shl (i16x8.extend_high_i8x16_u (local.get $vchroma)) (i32.const 8))
-            (i16x8.mul (i16x8.extend_high_i8x16_u (local.get $vmax)) (local.get $c_sat16)))))
+          (call $hue_match8 (local.get $a0) (local.get $b0) (local.get $c_hab) (local.get $c_hbna))
+          (call $hue_match8 (local.get $a1) (local.get $b1) (local.get $c_hab) (local.get $c_hbna)))))
+      (local.set $vp (v128.and (local.get $vcolored)
+        (i8x16.narrow_i16x8_s
+          (call $hue_match8 (local.get $a0) (local.get $b0) (local.get $c_pab) (local.get $c_pbna))
+          (call $hue_match8 (local.get $a1) (local.get $b1) (local.get $c_pab) (local.get $c_pbna)))))
 
-      (local.set $vink (v128.or (i8x16.lt_u (local.get $vmax) (local.get $c_val))
-                                (i8x16.gt_u (local.get $vchroma) (local.get $c_chr))))
-      ;; Colored human ink: passes exact integer saturation test (handles bright markers with channels up to 255)
-      (local.set $vcol (v128.and (local.get $vsat) (i8x16.gt_u (local.get $vchroma) (local.get $c_chr))))
-      (local.set $vplot (local.get $c_zero))
-
-      ;; Sampled ink color references: u8 |a-b| summed into u16 L1 distances (lo/hi 8 lanes)
-      (if (local.get $use_ref)
-        (then
-          (local.set $q0 (call $absdiff (local.get $vr) (local.get $c_pr)))
-          (local.set $q1 (call $absdiff (local.get $vg) (local.get $c_pg)))
-          (local.set $q2 (call $absdiff (local.get $vb) (local.get $c_pb)))
-          (local.set $dp0 (call $sum3_lo (local.get $q0) (local.get $q1) (local.get $q2)))
-          (local.set $dp1 (call $sum3_hi (local.get $q0) (local.get $q1) (local.get $q2)))
-          (local.set $q0 (call $absdiff (local.get $vr) (local.get $c_hr)))
-          (local.set $q1 (call $absdiff (local.get $vg) (local.get $c_hg)))
-          (local.set $q2 (call $absdiff (local.get $vb) (local.get $c_hb)))
-          (local.set $dh0 (call $sum3_lo (local.get $q0) (local.get $q1) (local.get $q2)))
-          (local.set $dh1 (call $sum3_hi (local.get $q0) (local.get $q1) (local.get $q2)))
-          ;; human-colored = dH <= tol && dH < dP ; plotter-colored = dP <= tol && dP < dH
-          (local.set $vcol
-            (i8x16.narrow_i16x8_s
-              (v128.and (i16x8.le_u (local.get $dh0) (local.get $c_tol)) (i16x8.lt_u (local.get $dh0) (local.get $dp0)))
-              (v128.and (i16x8.le_u (local.get $dh1) (local.get $c_tol)) (i16x8.lt_u (local.get $dh1) (local.get $dp1)))))
-          (local.set $vplot
-            (i8x16.narrow_i16x8_s
-              (v128.and (i16x8.le_u (local.get $dp0) (local.get $c_tol)) (i16x8.lt_u (local.get $dp0) (local.get $dh0)))
-              (v128.and (i16x8.le_u (local.get $dp1) (local.get $c_tol)) (i16x8.lt_u (local.get $dp1) (local.get $dh1)))))
-          ;; Sampled human color always counts as ink (e.g. light/pastel markers above val_thresh)
-          (local.set $vink (v128.or (local.get $vink) (local.get $vcol)))
-        )
-      )
-      (local.set $vnot_traj (v128.not (i8x16.gt_u (v128.load offset=0x290000 (local.get $i)) (local.get $c_128))))
-
-      ;; Select separation mode (0=hybrid, 1=chroma, 2=traj mask)
-      (if (i32.eq (local.get $cv_mode) (i32.const 1))
-        (then (local.set $vhuman (v128.and (local.get $vink) (local.get $vcol))))
-        (else
-          (if (i32.eq (local.get $cv_mode) (i32.const 2))
-            (then (local.set $vhuman (v128.and (local.get $vink) (local.get $vnot_traj))))
-            (else (local.set $vhuman (v128.and (local.get $vink) (v128.or (local.get $vcol) (local.get $vnot_traj)))))
-          )
-        )
-      )
-
-      ;; Pixels matching the sampled plotter ink are never human strokes
-      (local.set $vhuman (v128.andnot (local.get $vhuman) (local.get $vplot)))
-
-      ;; Arm occlusion freeze + temporal persistence counter
-      (local.set $vprev (v128.load offset=0x3B0000 (local.get $i)))
-      (local.set $vnext
-        (v128.bitselect
-          (i8x16.min_u (i8x16.add_sat_u (local.get $vprev) (local.get $c_one)) (local.get $c_pf))
-          (i8x16.sub_sat_u (local.get $vprev) (local.get $c_one))
-          (local.get $vhuman)))
-
-      (if (local.get $use_arm)
-        (then
-          (local.set $varm (i8x16.gt_u (v128.load offset=0x2F0000 (local.get $i)) (local.get $c_128)))
-          (local.set $vnext (v128.bitselect (local.get $vprev) (local.get $vnext) (local.get $varm)))
-        )
-      )
-
-      (v128.store offset=0x3B0000 (local.get $i) (local.get $vnext))
-      (v128.store offset=0x470000 (local.get $i) (i8x16.gt_u (local.get $vnext) (local.get $c_pfm1)))
+      ;; Additive latches -> masks
+      (local.set $vh (call $latch (v128.load offset=0x3B0000 (local.get $i)) (local.get $vh) (local.get $c_pf)))
+      (v128.store offset=0x3B0000 (local.get $i) (local.get $vh))
+      (v128.store offset=0x470000 (local.get $i) (i8x16.eq (local.get $vh) (local.get $c_255)))
+      (local.set $vp (call $latch (v128.load offset=0x290000 (local.get $i)) (local.get $vp) (local.get $c_pf)))
+      (v128.store offset=0x290000 (local.get $i) (local.get $vp))
+      (v128.store offset=0x2F0000 (local.get $i) (i8x16.eq (local.get $vp) (local.get $c_255)))
 
       (local.set $i (i32.add (local.get $i) (i32.const 16)))
       (local.set $p (i32.add (local.get $p) (i32.const 64)))
@@ -517,7 +490,7 @@
     (local $gx_f f32) (local $gy_f f32) (local $len_f f32)
     (local $c_zero v128) (local $c_one v128) (local $c_two v128) (local $c_three v128)
     (local $c_inf16 v128) (local $c_3 v128) (local $c_4 v128)
-    (local $vbase i32) (local $g i32) (local $sh i32) (local $arm_v i32)
+    (local $vbase i32) (local $g i32) (local $sh i32)
 
     (local.set $n (i32.mul (local.get $w) (local.get $h)))
     (local.set $wm1 (i32.sub (local.get $w) (i32.const 1)))
@@ -565,8 +538,8 @@
     ;; 3. Workload 2 (Refraction & Gravity Wells): close thin plotter cuts + separable SIMD erosion + stack CC
     (if (i32.eq (local.get $workload) (i32.const 2))
       (then
-        ;; Morphological closing (2x dilate + 2x erode) on TMP_A heals thin black plotter lines
-        ;; that orbit across purple gravity wells so wells never split or vanish.
+        ;; Morphological closing (2x dilate + 2x erode) on TMP_A heals thin plotter lines drawn
+        ;; across human ink blobs (they occlude the human color) so wells never split or vanish.
         (call $dilate_3x3_simd (i32.const 0x470000) (i32.const 0x4D0000) (i32.const 0x530000) (local.get $w) (local.get $h))
         (call $dilate_3x3_simd (i32.const 0x4D0000) (i32.const 0x470000) (i32.const 0x530000) (local.get $w) (local.get $h))
         (call $erode_3x3_simd  (i32.const 0x470000) (i32.const 0x4D0000) (i32.const 0x530000) (local.get $w) (local.get $h))
@@ -987,7 +960,7 @@
       (if (local.get $g)
         (then
           (if (i32.eq (local.get $g) (i32.const 1))
-            (then (i32.store (local.get $vbase) (i32.const 0xFFFFDC00))) ;; Cyan RGBA(0,220,255,255)
+            (then (i32.store (local.get $vbase) (i32.const 0xFF3C3CE6))) ;; Human ink red RGBA(230,60,60,255)
             (else
               (if (i32.eq (local.get $g) (i32.const 2))
                 (then (i32.store (local.get $vbase) (i32.const 0xFF0B9EF5))) ;; Amber RGBA(245,158,11,255)
@@ -997,9 +970,8 @@
           )
         )
         (else
-          (local.set $arm_v (i32.load8_u offset=0x2F0000 (local.get $i)))
-          (if (i32.gt_u (local.get $arm_v) (i32.const 128))
-            (then (i32.store (local.get $vbase) (i32.const 0xFF2D1C6E))) ;; Rose arm shadow
+          (if (i32.load8_u offset=0x2F0000 (local.get $i))
+            (then (i32.store (local.get $vbase) (i32.const 0xFFE65A28))) ;; Plotter ink blue RGBA(40,90,230,255)
             (else
               (local.set $d (i32.load16_u offset=0x590000 (i32.shl (local.get $i) (i32.const 1))))
               (if (i32.lt_u (local.get $d) (i32.const 36))

@@ -2,7 +2,7 @@ import {
   CameraManager,
   WatSimdCVEngine,
   getActiveIntrinsics,
-  getActiveInkColors,
+  getInkColors,
   getCameraFocus,
   loadCalibration,
   populateCameraSelect,
@@ -11,7 +11,6 @@ import {
   solveHomography,
   type CVResult,
   type HomographyMatrix,
-  type InkSepMode,
   type QuadPoints,
   type WorkloadId,
 } from '../cv/index.ts';
@@ -59,7 +58,6 @@ const selCamera = document.getElementById('selCamera') as HTMLSelectElement;
 const btnRefreshCams = document.getElementById('btnRefreshCams') as HTMLButtonElement;
 const chkIntrinsics = document.getElementById('chkIntrinsics') as HTMLInputElement;
 const selRes = document.getElementById('selRes') as HTMLSelectElement;
-const selSep = document.getElementById('selSep') as HTMLSelectElement;
 const inpWsUrl = document.getElementById('inpWsUrl') as HTMLInputElement;
 const btnWsConnect = document.getElementById('btnWsConnect') as HTMLButtonElement;
 const wsStateEl = document.getElementById('wsState') as HTMLSpanElement;
@@ -95,26 +93,17 @@ rawCamC.width = CAM_W; rawCamC.height = CAM_H;
 const rawCamCtx = rawCamC.getContext('2d', { willReadFrequently: true })!;
 const rawCamImg = rawCamCtx.createImageData(CAM_W, CAM_H);
 
-const trajMaskC = document.createElement('canvas');
-const trajMaskCtx = trajMaskC.getContext('2d', { willReadFrequently: true })!;
-const armMaskC = document.createElement('canvas');
-const armMaskCtx = armMaskC.getContext('2d', { willReadFrequently: true })!;
 const hardMaskC = document.createElement('canvas');
 const hardMaskCtx = hardMaskC.getContext('2d', { willReadFrequently: true })!;
 
 const cvEngine = new WatSimdCVEngine();
+// Synthetic rig inks match the real rig defaults: red human marker, blue plotter pen.
+const HUMAN_INK = '#c81e1e';
+const PLOTTER_INK = '#0a2090';
 const camQueue = new CameraDelayQueue();
 const hwTwin = new LineUsHardwareTwin();
 let wsClient: WebSocketLineUsTransport | null = null;
 
-interface ArmPoseSample {
-  t: number;
-  elbowX: number;
-  elbowY: number;
-  physX: number;
-  physY: number;
-}
-const armHistory: ArmPoseSample[] = [];
 
 let cvW = 240;
 let cvH = 360;
@@ -128,7 +117,7 @@ let latestCV: CVResult | null = null;
 for (let cy = 0; cy < CAM_H; cy++) {
   for (let cx = 0; cx < CAM_W; cx++) {
     const r = Math.min(1, Math.hypot(cx - 210, cy - 140) / 300);
-    // Gentle realistic 12% corner illumination falloff (keeps white paper well above valThresh)
+    // Gentle realistic 12% corner illumination falloff
     simVignette[cy * CAM_W + cx] = 1.0 - 0.12 * r * r;
   }
 }
@@ -149,35 +138,6 @@ function rebuildSimCamLut(): void {
   }
 }
 
-function recordArmPose(nowMs: number): void {
-  armHistory.push({
-    t: nowMs,
-    elbowX: hwTwin.elbowX,
-    elbowY: hwTwin.elbowY,
-    physX: hwTwin.physX,
-    physY: hwTwin.physY,
-  });
-  if (armHistory.length > 48) armHistory.shift();
-}
-
-function findArmPosesAround(targetMs: number): ArmPoseSample[] {
-  if (armHistory.length === 0) {
-    return [{ t: targetMs, elbowX: hwTwin.elbowX, elbowY: hwTwin.elbowY, physX: hwTwin.physX, physY: hwTwin.physY }];
-  }
-  let bestIdx = armHistory.length - 1;
-  let bestDiff = Infinity;
-  for (let i = armHistory.length - 1; i >= 0; i--) {
-    const diff = Math.abs(armHistory[i].t - targetMs);
-    if (diff < bestDiff) {
-      bestDiff = diff;
-      bestIdx = i;
-    }
-  }
-  const poses: ArmPoseSample[] = [armHistory[bestIdx]];
-  if (bestIdx > 0) poses.push(armHistory[bestIdx - 1]);
-  if (bestIdx + 1 < armHistory.length) poses.push(armHistory[bestIdx + 1]);
-  return poses;
-}
 
 let isRunning = false;
 let isPlacing = false;
@@ -219,8 +179,6 @@ function configureResolution(): void {
   cvH = h;
   cvCanvas.width = w;
   cvCanvas.height = h;
-  trajMaskC.width = w; trajMaskC.height = h;
-  armMaskC.width = w; armMaskC.height = h;
   hardMaskC.width = w; hardMaskC.height = h;
   activeQuad = selCamera.value === 'sim' ? cal.simQuad : cal.webcamQuad;
   hDst2Src = solveHomography(activeQuad, [[0, 0], [w, 0], [w, h], [0, h]]);
@@ -282,8 +240,9 @@ function renderSyntheticCamera(nowMs: number): Uint8ClampedArray {
   rawCamCtx.lineTo(cElb[0], cElb[1]);
   rawCamCtx.lineTo(cPen[0], cPen[1]);
   rawCamCtx.stroke();
-  rawCamCtx.fillStyle = '#000';
-  rawCamCtx.beginPath(); rawCamCtx.arc(cPen[0], cPen[1], 6, 0, Math.PI * 2); rawCamCtx.fill();
+  // White pen clamp at the nib
+  rawCamCtx.fillStyle = '#f2f2f0';
+  rawCamCtx.beginPath(); rawCamCtx.arc(cPen[0], cPen[1], 7, 0, Math.PI * 2); rawCamCtx.fill();
   rawCamCtx.restore();
 
   if ((document.getElementById('chkHand') as HTMLInputElement).checked) {
@@ -325,75 +284,28 @@ function captureWebcamFrame(): Uint8ClampedArray | null {
   return new Uint8ClampedArray(rawCamCtx.getImageData(0, 0, CAM_W, CAM_H).data);
 }
 
-function buildMasks(frameCapturedAtMs: number): { trajU8: Uint8Array; armU8: Uint8Array; hardU8: Uint8Array } {
+/** Workload 1: plotter strokes older than the HARDEN age become permanent walls (grid = 2). */
+function buildHardenedMask(): Uint8Array | undefined {
+  if ((Number(selWorkload.value) as WorkloadId) !== 1) return undefined;
   const pxPerMm = cvW / PAPER_W_MM;
-  const wl = Number(selWorkload.value) as WorkloadId;
   const hardenAge = Number((document.getElementById('rngHarden') as HTMLInputElement).value);
-
-  trajMaskCtx.fillStyle = '#000';
-  trajMaskCtx.fillRect(0, 0, cvW, cvH);
-  trajMaskCtx.strokeStyle = '#fff';
-  trajMaskCtx.lineWidth = Math.max(3, cal.trajDilationMm * 2 * pxPerMm);
-  trajMaskCtx.lineCap = 'round';
-  trajMaskCtx.lineJoin = 'round';
-  trajMaskCtx.beginPath();
+  hardMaskCtx.fillStyle = '#000';
+  hardMaskCtx.fillRect(0, 0, cvW, cvH);
+  hardMaskCtx.strokeStyle = '#fff';
+  hardMaskCtx.lineWidth = Math.max(1.5, 0.8 * pxPerMm);
+  hardMaskCtx.lineCap = 'round';
+  hardMaskCtx.beginPath();
   for (const s of plotterSegs) {
-    trajMaskCtx.moveTo(s.x1 * pxPerMm, s.y1 * pxPerMm);
-    trajMaskCtx.lineTo(s.x2 * pxPerMm, s.y2 * pxPerMm);
-  }
-  trajMaskCtx.stroke();
-
-  const hardU8 = new Uint8Array(cvW * cvH);
-  if (wl === 1) {
-    hardMaskCtx.fillStyle = '#000';
-    hardMaskCtx.fillRect(0, 0, cvW, cvH);
-    hardMaskCtx.strokeStyle = '#fff';
-    hardMaskCtx.lineWidth = Math.max(1.5, 0.8 * pxPerMm);
-    hardMaskCtx.lineCap = 'round';
-    hardMaskCtx.beginPath();
-    for (const s of plotterSegs) {
-      if (simTimeSec - s.t >= hardenAge) {
-        hardMaskCtx.moveTo(s.x1 * pxPerMm, s.y1 * pxPerMm);
-        hardMaskCtx.lineTo(s.x2 * pxPerMm, s.y2 * pxPerMm);
-      }
+    if (simTimeSec - s.t >= hardenAge) {
+      hardMaskCtx.moveTo(s.x1 * pxPerMm, s.y1 * pxPerMm);
+      hardMaskCtx.lineTo(s.x2 * pxPerMm, s.y2 * pxPerMm);
     }
-    hardMaskCtx.stroke();
-    const hd = hardMaskCtx.getImageData(0, 0, cvW, cvH).data;
-    for (let i = 0; i < cvW * cvH; i++) hardU8[i] = hd[i * 4];
   }
-
-  // Sweep arm mask over the capture-time pose envelope so UVC camera delay & motion blur never leak arm pixels
-  armMaskCtx.fillStyle = '#000';
-  armMaskCtx.fillRect(0, 0, cvW, cvH);
-  const pBase = machineToPaper(0, 0);
-  const poses = findArmPosesAround(frameCapturedAtMs);
-  armMaskCtx.strokeStyle = '#fff';
-  armMaskCtx.fillStyle = '#fff';
-  armMaskCtx.lineWidth = Math.max(5, 7.2 * pxPerMm);
-  armMaskCtx.lineCap = 'round';
-  armMaskCtx.lineJoin = 'round';
-  for (const pose of poses) {
-    const pElb = machineToPaper(pose.elbowX, pose.elbowY);
-    const pPen = machineToPaper(pose.physX, pose.physY);
-    armMaskCtx.beginPath();
-    armMaskCtx.moveTo(pBase.x * pxPerMm, pBase.y * pxPerMm);
-    armMaskCtx.lineTo(pElb.x * pxPerMm, pElb.y * pxPerMm);
-    armMaskCtx.lineTo(pPen.x * pxPerMm, pPen.y * pxPerMm);
-    armMaskCtx.stroke();
-    armMaskCtx.beginPath();
-    armMaskCtx.arc(pPen.x * pxPerMm, pPen.y * pxPerMm, 4.6 * pxPerMm, 0, Math.PI * 2);
-    armMaskCtx.fill();
-  }
-
-  const td = trajMaskCtx.getImageData(0, 0, cvW, cvH).data;
-  const ad = armMaskCtx.getImageData(0, 0, cvW, cvH).data;
-  const trajU8 = new Uint8Array(cvW * cvH);
-  const armU8 = new Uint8Array(cvW * cvH);
-  for (let i = 0; i < cvW * cvH; i++) {
-    trajU8[i] = td[i * 4];
-    armU8[i] = ad[i * 4];
-  }
-  return { trajU8, armU8, hardU8 };
+  hardMaskCtx.stroke();
+  const hd = hardMaskCtx.getImageData(0, 0, cvW, cvH).data;
+  const hardU8 = new Uint8Array(cvW * cvH);
+  for (let i = 0; i < cvW * cvH; i++) hardU8[i] = hd[i * 4];
+  return hardU8;
 }
 
 function dispatchGCode(nowMs: number, cmd: string): void {
@@ -504,28 +416,27 @@ function loadWorkloadPreset(wl: WorkloadId): void {
   gcodeLog = [];
   totalInkMm = 0;
   simTimeSec = 0;
-  armHistory.length = 0;
   hwTwin.reset();
   camQueue.reset();
   cvEngine.resetPersistence();
 
   hctx.lineCap = 'round';
   if (wl === 0) {
-    hctx.strokeStyle = '#1d4ed8';
+    hctx.strokeStyle = HUMAN_INK;
     hctx.lineWidth = 2.2 * GT_S;
     hctx.beginPath(); hctx.arc(30 * GT_S, 45 * GT_S, 23 * GT_S, -2.25, -0.88); hctx.stroke();
     hctx.beginPath(); hctx.arc(30 * GT_S, 45 * GT_S, 25 * GT_S, 0.72, 2.42); hctx.stroke();
     plan = createPlannerState(32, 42, 0.66, -0.75);
   } else if (wl === 1) {
-    hctx.strokeStyle = '#dc2626';
+    hctx.strokeStyle = HUMAN_INK;
     hctx.lineWidth = 2.2 * GT_S;
     hctx.beginPath(); hctx.arc(30 * GT_S, 45 * GT_S, 22 * GT_S, 0.3, 1.3); hctx.stroke();
     plan = createPlannerState(28, 40, 0.78, -0.62);
   } else {
-    hctx.fillStyle = '#7c3aed';
+    hctx.fillStyle = HUMAN_INK;
     hctx.beginPath(); hctx.arc(21 * GT_S, 34 * GT_S, 4.5 * GT_S, 0, Math.PI * 2); hctx.fill();
     hctx.beginPath(); hctx.arc(40 * GT_S, 58 * GT_S, 5.0 * GT_S, 0, Math.PI * 2); hctx.fill();
-    hctx.strokeStyle = '#1d4ed8';
+    hctx.strokeStyle = HUMAN_INK;
     hctx.lineWidth = 1.8 * GT_S;
     hctx.beginPath(); hctx.moveTo(10 * GT_S, 78 * GT_S); hctx.quadraticCurveTo(30 * GT_S, 85 * GT_S, 50 * GT_S, 76 * GT_S); hctx.stroke();
     plan = createPlannerState(14, 18, 0.84, 0.54);
@@ -541,16 +452,9 @@ function getPaperPt(ev: PointerEvent): { x: number; y: number } | null {
 }
 
 function drawHuman(p1: { x: number; y: number }, p2: { x: number; y: number }): void {
-  const pen = selPen.value;
   hctx.save();
-  if (pen === 'eraser') {
-    hctx.globalCompositeOperation = 'destination-out';
-    hctx.lineWidth = 6 * GT_S;
-  } else {
-    hctx.globalCompositeOperation = 'source-over';
-    hctx.strokeStyle = pen.startsWith('blue') ? '#1d4ed8' : pen.startsWith('red') ? '#dc2626' : pen.startsWith('purple') ? '#7c3aed' : '#111';
-    hctx.lineWidth = (pen === 'purple_thick' ? 6.0 : 2.0) * GT_S;
-  }
+  hctx.strokeStyle = HUMAN_INK;
+  hctx.lineWidth = (selPen.value === 'red_thick' ? 6.0 : 2.0) * GT_S;
   hctx.lineCap = 'round';
   hctx.beginPath();
   hctx.moveTo(p1.x * GT_S, p1.y * GT_S);
@@ -608,6 +512,7 @@ btnPlay.onclick = () => {
   plan.bounces = 0;
   plan.escapes = 0;
   plan.recentBounces = [];
+  cvEngine.resetPersistence();
   paperDirty = true;
 };
 (document.getElementById('btnClearAll') as HTMLButtonElement).onclick = () => {
@@ -710,27 +615,19 @@ function loop(now: number): void {
   pushRing(frameTimes, dtMs);
 
   if (camQueue.shouldCapture(now, profile.camFps)) {
-    recordArmPose(now);
     const frame = selCamera.value === 'sim' ? renderSyntheticCamera(now) : captureWebcamFrame();
     if (frame) camQueue.enqueue(now, frame, profile.camDelayMs, profile.camJitterMs);
   }
 
   const ready = camQueue.popLatestReady(now);
   if (ready && cvEngine.ready) {
-    const { trajU8, armU8, hardU8 } = buildMasks(ready.capturedAt);
     const activeIntr = chkIntrinsics.checked ? getActiveIntrinsics(cal) : null;
-    latestCV = cvEngine.process(ready.rgba, CAM_W, CAM_H, hDst2Src, trajU8, armU8, hardU8, {
+    latestCV = cvEngine.process(ready.rgba, CAM_W, CAM_H, hDst2Src, {
       workload: Number(selWorkload.value) as WorkloadId,
-      sepMode: Number(selSep.value) as InkSepMode,
-      satThresh: cal.satThresh,
-      valThresh: cal.valThresh,
+      inkColors: getInkColors(cal),
       persistFrames: cal.persistFrames,
-      useArmMask: (document.getElementById('chkArmMask') as HTMLInputElement).checked,
-      denoise: true,
       intrinsics: activeIntr,
-      // Sampled ink colors come from the real webcam; the synthetic camera uses its own palette.
-      inkColors: selCamera.value === 'sim' ? null : getActiveInkColors(cal),
-    });
+    }, buildHardenedMask());
     pushRing(cvTimes, latestCV.timings.totalMs);
     cvFrameCount++;
     vctx.putImageData(new ImageData(new Uint8ClampedArray(latestCV.visRgba), cvW, cvH), 0, 0);
@@ -753,7 +650,7 @@ function loop(now: number): void {
   });
 
   if (strokes.length > 0) {
-    pctx.strokeStyle = 'rgba(0,0,0,0.88)';
+    pctx.strokeStyle = PLOTTER_INK;
     pctx.lineWidth = 0.32 * GT_S;
     pctx.lineCap = 'round';
     pctx.beginPath();
