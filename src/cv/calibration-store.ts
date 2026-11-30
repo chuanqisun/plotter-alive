@@ -1,7 +1,9 @@
 // Shared calibration & optional camera intrinsics persistence across all utilities and prototypes.
 
 import type { QuadPoints } from './homography.ts';
+import type { FocusSettings } from './camera.ts';
 import type { CameraIntrinsics } from './intrinsics.ts';
+import type { InkColorRefs, RGB } from './wasm-cv.ts';
 
 export interface CalibrationProfile {
   cameraDeviceId: string; // 'sim' or MediaDeviceInfo.deviceId
@@ -14,6 +16,13 @@ export interface CalibrationProfile {
   endpointUrl: string;
   useIntrinsics: boolean;
   intrinsics: CameraIntrinsics | null;
+  /** Ink colors sampled from the webcam (rectified view). Null until sampled. */
+  plotterInkRgb: RGB | null;
+  humanInkRgb: RGB | null;
+  inkColorTolerance: number;
+  useInkColors: boolean;
+  /** Per-webcam focus settings keyed by MediaDeviceInfo.deviceId. */
+  cameraFocus: Record<string, FocusSettings>;
 }
 
 const STORAGE_KEY = 'plotter-alive:calibration:v3';
@@ -39,6 +48,11 @@ export const DEFAULT_CALIBRATION: CalibrationProfile = {
   endpointUrl: 'ws://localhost:1338',
   useIntrinsics: false,
   intrinsics: null,
+  plotterInkRgb: null,
+  humanInkRgb: null,
+  inkColorTolerance: 120,
+  useInkColors: true,
+  cameraFocus: {},
 };
 
 export function loadCalibration(): CalibrationProfile {
@@ -71,6 +85,18 @@ export function resetCalibration(): CalibrationProfile {
 /** Returns calibrated intrinsics ONLY if enabled by the user (making intrinsics 100% optional). */
 export function getActiveIntrinsics(cal: CalibrationProfile): CameraIntrinsics | null {
   return cal.useIntrinsics && cal.intrinsics ? cal.intrinsics : null;
+}
+
+/** Saved focus for a webcam, or null (leave the camera's own default / autofocus) if none. */
+export function getCameraFocus(cal: CalibrationProfile, deviceId: string): FocusSettings | null {
+  return cal.cameraFocus?.[deviceId] ?? null;
+}
+
+/** Returns sampled ink color refs ONLY if both colors were sampled and the feature is enabled. */
+export function getActiveInkColors(cal: CalibrationProfile): InkColorRefs | null {
+  return cal.useInkColors && cal.plotterInkRgb && cal.humanInkRgb
+    ? { plotter: cal.plotterInkRgb, human: cal.humanInkRgb, tolerance: cal.inkColorTolerance }
+    : null;
 }
 
 export function exportIntrinsicsJson(intr: CameraIntrinsics): string {

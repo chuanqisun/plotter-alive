@@ -1,4 +1,4 @@
-import { loadCalibration, resetCalibration } from '../cv/index.ts';
+import { loadCalibration, resetCalibration, rgbToHex } from '../cv/index.ts';
 import { mountNav } from '../ui/nav.ts';
 
 mountNav('index', '// modular CV + robotics workbench');
@@ -20,7 +20,10 @@ WEBCAM QUAD   : ${JSON.stringify(cal.webcamQuad)}
 SAT THRESHOLD : ${cal.satThresh}
 VAL THRESHOLD : ${cal.valThresh}
 PERSISTENCE   : ${cal.persistFrames} frames
-TRAJ DILATION : ${cal.trajDilationMm.toFixed(1)} mm`;
+TRAJ DILATION : ${cal.trajDilationMm.toFixed(1)} mm
+PLOTTER INK   : ${cal.plotterInkRgb ? rgbToHex(cal.plotterInkRgb) : 'NOT SAMPLED'}
+HUMAN INK     : ${cal.humanInkRgb ? rgbToHex(cal.humanInkRgb) : 'NOT SAMPLED'}
+INK COLOR REFS: ${cal.plotterInkRgb && cal.humanInkRgb ? (cal.useInkColors ? `ON (tol=${cal.inkColorTolerance})` : 'OFF') : 'INACTIVE (sample both on CV page)'}`;
 }
 
 btnReset.onclick = () => {

@@ -2,6 +2,8 @@ import {
   CameraManager,
   WatSimdCVEngine,
   getActiveIntrinsics,
+  getActiveInkColors,
+  getCameraFocus,
   loadCalibration,
   populateCameraSelect,
   projectPoint,
@@ -694,7 +696,7 @@ async function switchCamera(deviceId: string): Promise<void> {
     camMgr.stop();
   } else {
     try {
-      await camMgr.start(webcamVideo, deviceId, CAM_W, CAM_H, 60);
+      await camMgr.start(webcamVideo, deviceId, CAM_W, CAM_H, 60, getCameraFocus(cal, deviceId));
     } catch (err) {
       alert(`Camera failed: ${(err as Error).message}`);
       selCamera.value = 'sim';
@@ -756,6 +758,8 @@ function loop(now: number): void {
       useArmMask: (document.getElementById('chkArmMask') as HTMLInputElement).checked,
       denoise: true,
       intrinsics: activeIntr,
+      // Sampled ink colors come from the real webcam; the synthetic camera uses its own palette.
+      inkColors: selCamera.value === 'sim' ? null : getActiveInkColors(cal),
     });
     pushRing(cvTimes, latestCV.timings.totalMs);
     cvFrameCount++;

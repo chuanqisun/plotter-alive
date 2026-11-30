@@ -90,6 +90,33 @@ describe('Hand-Written WAT SIMD128 Kernel (cv_hand_simd.wasm)', () => {
     expect(Math.abs(res.normY[150 * W + 92])).toBeLessThan(0.25);
   });
 
+  it('uses sampled ink color refs to separate a colored plotter pen from black human ink', () => {
+    const frame = makeWhiteFrame();
+    // Plotter draws in blue, human draws in black (the opposite of the default chroma heuristic)
+    paintRect(frame, 80, 100, 88, 200, 30, 70, 210); // plotter blue
+    paintRect(frame, 150, 100, 158, 200, 20, 20, 24); // human black
+    const zero = new Uint8Array(W * H);
+    const base = {
+      workload: 0 as const, satThresh: 72, valThresh: 195, persistFrames: 1, useArmMask: false, denoise: true,
+    };
+
+    // Without refs, chroma mode mislabels the blue plotter line as human and misses the black stroke
+    engine.resetPersistence();
+    let res = engine.process(frame, CAM_W, CAM_H, identityH, zero, zero, zero, { ...base, sepMode: 1 });
+    expect(res.grid[150 * W + 84]).toBe(1);
+    expect(res.grid[150 * W + 154]).toBe(0);
+
+    const inkColors = { plotter: [25, 75, 200] as [number, number, number], human: [30, 30, 30] as [number, number, number], tolerance: 120 };
+    for (const sepMode of [0, 1] as const) {
+      // Hybrid (0) with an empty trajectory mask would normally accept all ink; refs still reject plotter blue
+      engine.resetPersistence();
+      res = engine.process(frame, CAM_W, CAM_H, identityH, zero, zero, zero, { ...base, sepMode, inkColors });
+      expect(res.grid[150 * W + 84]).toBe(0); // plotter blue rejected
+      expect(res.grid[150 * W + 154]).toBe(1); // human black detected
+      expect(res.grid[20 * W + 20]).toBe(0); // white paper stays empty
+    }
+  });
+
   it('rejects transient hand occlusion via temporal persistence and freezes arm-masked pixels', () => {
     const empty = makeWhiteFrame();
     const withTransient = makeWhiteFrame();

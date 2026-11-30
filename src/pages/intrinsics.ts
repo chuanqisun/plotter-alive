@@ -5,6 +5,7 @@ import {
   calibrateCameraZhang,
   detectChessboardCorners,
   exportIntrinsicsJson,
+  getCameraFocus,
   loadCalibration,
   parseIntrinsicsJson,
   populateCameraSelect,
@@ -248,7 +249,7 @@ async function switchCamera(deviceId: string): Promise<void> {
     camMgr.stop();
   } else {
     try {
-      await camMgr.start(intrVideo, deviceId, CAM_W, CAM_H, 30);
+      await camMgr.start(intrVideo, deviceId, CAM_W, CAM_H, 30, getCameraFocus(cal, deviceId));
     } catch (e) {
       alert(`Camera failed: ${(e as Error).message}`);
       selCamera.value = 'sim';

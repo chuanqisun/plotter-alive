@@ -6,6 +6,31 @@ export interface CameraDeviceInfo {
   label: string;
 }
 
+/** Persisted per-camera focus setting. `distance` is in the camera's own focusDistance units. */
+export interface FocusSettings {
+  manual: boolean;
+  distance: number | null;
+}
+
+export interface FocusCapabilities {
+  /** True if the camera + browser can switch to manual focus with an adjustable distance. */
+  supportsManual: boolean;
+  modes: string[];
+  min: number;
+  max: number;
+  step: number;
+}
+
+// Image Capture extensions to MediaTrack* (Chromium). Not in TS lib.dom yet.
+interface FocusTrackCapabilities extends MediaTrackCapabilities {
+  focusMode?: string[];
+  focusDistance?: { min: number; max: number; step?: number };
+}
+interface FocusTrackSettings extends MediaTrackSettings {
+  focusMode?: string;
+  focusDistance?: number;
+}
+
 export class CameraManager {
   private stream: MediaStream | null = null;
   public activeDeviceId: string | null = null;
@@ -40,6 +65,7 @@ export class CameraManager {
     width = 480,
     height = 360,
     frameRate = 60,
+    focus?: FocusSettings | null,
   ): Promise<MediaStream> {
     this.stop();
     const videoConstraints: MediaTrackConstraints = {
@@ -56,7 +82,57 @@ export class CameraManager {
     this.activeDeviceId = track?.getSettings().deviceId ?? deviceId ?? null;
     videoEl.srcObject = stream;
     await videoEl.play().catch(() => {});
+    if (focus) await this.applyFocus(focus);
     return stream;
+  }
+
+  private get videoTrack(): MediaStreamTrack | null {
+    return this.stream?.getVideoTracks()[0] ?? null;
+  }
+
+  /** Focus capabilities of the active webcam, or null if no webcam is streaming. */
+  getFocusCapabilities(): FocusCapabilities | null {
+    const track = this.videoTrack;
+    if (!track || typeof track.getCapabilities !== 'function') return null;
+    const caps = track.getCapabilities() as FocusTrackCapabilities;
+    const modes = caps.focusMode ?? [];
+    const range = caps.focusDistance;
+    return {
+      supportsManual: modes.includes('manual') && Boolean(range) && range!.max > range!.min,
+      modes,
+      min: range?.min ?? 0,
+      max: range?.max ?? 0,
+      step: range?.step && range.step > 0 ? range.step : 1,
+    };
+  }
+
+  /** Current focus mode + distance as reported by the active webcam. */
+  getFocusState(): { mode: string | null; distance: number | null } {
+    const settings = (this.videoTrack?.getSettings() ?? {}) as FocusTrackSettings;
+    return { mode: settings.focusMode ?? null, distance: settings.focusDistance ?? null };
+  }
+
+  /**
+   * Applies manual focus (fixed distance) or returns the camera to continuous autofocus.
+   * Returns false (without throwing) if the camera/browser does not support it.
+   */
+  async applyFocus(focus: FocusSettings): Promise<boolean> {
+    const track = this.videoTrack;
+    const caps = this.getFocusCapabilities();
+    if (!track || !caps) return false;
+    try {
+      if (focus.manual) {
+        if (!caps.supportsManual) return false;
+        const distance = Math.min(caps.max, Math.max(caps.min, focus.distance ?? this.getFocusState().distance ?? caps.min));
+        await track.applyConstraints({ advanced: [{ focusMode: 'manual', focusDistance: distance } as MediaTrackConstraintSet] });
+      } else {
+        if (!caps.modes.includes('continuous')) return false;
+        await track.applyConstraints({ advanced: [{ focusMode: 'continuous' } as MediaTrackConstraintSet] });
+      }
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   stop(): void {

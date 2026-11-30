@@ -21,6 +21,19 @@ export interface CVTimings {
   totalMs: number;
 }
 
+export type RGB = [number, number, number];
+
+/** Sampled reference colors for the two inks on the paper (rectified-view RGB). */
+export interface InkColorRefs {
+  plotter: RGB;
+  human: RGB;
+  /** Max L1 RGB distance (0..765) for a pixel to match a reference color. */
+  tolerance: number;
+}
+
+const packRgb = ([r, g, b]: RGB): number =>
+  ((Math.round(r) & 255) << 16) | ((Math.round(g) & 255) << 8) | (Math.round(b) & 255);
+
 export interface CVProcessOptions {
   workload: WorkloadId;
   sepMode: InkSepMode;
@@ -31,6 +44,11 @@ export interface CVProcessOptions {
   denoise: boolean;
   /** Optional calibrated camera intrinsics. When provided, fused lens undistortion runs at 0ms extra cost. */
   intrinsics?: CameraIntrinsics | null;
+  /**
+   * Optional sampled ink colors. When provided, human ink = pixels near the human reference and
+   * closer to it than to the plotter reference; pixels matching the plotter reference are never human.
+   */
+  inkColors?: InkColorRefs | null;
 }
 
 export interface CVResult {
@@ -72,6 +90,7 @@ interface WatSimdExports {
   classify_ink_simd(
     w: number, h: number, cvMode: number,
     satThr: number, valThr: number, pf: number, useArm: number,
+    useRef: number, plotterRgb: number, humanRgb: number, refTol: number,
   ): void;
   build_fields_simd(
     w: number, h: number, workload: number, pxPerMm: number, denoise: number,
@@ -223,6 +242,10 @@ export class WatSimdCVEngine {
       opts.valThresh,
       opts.persistFrames,
       opts.useArmMask ? 1 : 0,
+      opts.inkColors ? 1 : 0,
+      opts.inkColors ? packRgb(opts.inkColors.plotter) : 0,
+      opts.inkColors ? packRgb(opts.inkColors.human) : 0,
+      opts.inkColors ? Math.max(0, Math.min(765, Math.round(opts.inkColors.tolerance))) : 0,
     );
     const t2 = performance.now();
 

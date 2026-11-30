@@ -5,7 +5,8 @@
 ;; Implements the complete Line-us real-time CV pipeline with zero runtime,
 ;; zero heap allocations, zero bounds-check branches, and hand-scheduled v128:
 ;;   1. build_homography_lut + remap_lut_fast (branchless 4x-unrolled word gather)
-;;   2. classify_ink_simd (16px/iter fused RGBA->chroma/val + traj mask + arm freeze + persistence)
+;;   2. classify_ink_simd (16px/iter fused RGBA->chroma/val + sampled ink color refs + traj mask
+;;                         + arm freeze + persistence)
 ;;   3. erode_3x3_simd / dilate_3x3_simd (16px/iter separable v128.and / v128.or)
 ;;   4. build_fields_simd:
 ;;        - denoise opening (SIMD128)
@@ -144,17 +145,33 @@
     )
   )
 
+  ;; u8x16 |a - b|
+  (func $absdiff (param $a v128) (param $b v128) (result v128)
+    (i8x16.sub (i8x16.max_u (local.get $a) (local.get $b)) (i8x16.min_u (local.get $a) (local.get $b))))
+  ;; u16x8 sum of the low / high 8 u8 lanes of three vectors
+  (func $sum3_lo (param $a v128) (param $b v128) (param $c v128) (result v128)
+    (i16x8.add (i16x8.add (i16x8.extend_low_i8x16_u (local.get $a)) (i16x8.extend_low_i8x16_u (local.get $b)))
+               (i16x8.extend_low_i8x16_u (local.get $c))))
+  (func $sum3_hi (param $a v128) (param $b v128) (param $c v128) (result v128)
+    (i16x8.add (i16x8.add (i16x8.extend_high_i8x16_u (local.get $a)) (i16x8.extend_high_i8x16_u (local.get $b)))
+               (i16x8.extend_high_i8x16_u (local.get $c))))
+
   ;; --------------------------------------------------------------------------
-  ;; classify_ink_simd(w, h, cv_mode, sat_thresh, val_thresh, persist_frames, use_arm_mask)
+  ;; classify_ink_simd(w, h, cv_mode, sat_thresh, val_thresh, persist_frames, use_arm_mask,
+;;                   use_ref, plotter_rgb, human_rgb, ref_tol)
   ;; Hand-scheduled 16-pixel-wide WASM SIMD128 fused classifier:
   ;;   - Deinterleaves 64 bytes (16 RGBA px) into R[16], G[16], B[16]
   ;;   - Exact integer chroma/saturation/value test without division
-  ;;   - Trajectory mask subtraction + overhead arm occlusion freeze + temporal persistence
+  ;;   - Optional sampled ink color references (0xRRGGBB): L1 RGB distance to plotter & human refs.
+;;     Human = within ref_tol of human ref AND closer to it than the plotter ref (replaces generic
+;;     chroma test); pixels within ref_tol of & closer to the plotter ref are never human.
+;;   - Trajectory mask subtraction + overhead arm occlusion freeze + temporal persistence
   ;;   - Outputs binary mask (0 or 255) into TMP_A (0x470000)
   ;; --------------------------------------------------------------------------
   (func (export "classify_ink_simd")
     (param $w i32) (param $h i32) (param $cv_mode i32)
     (param $sat_thr i32) (param $val_thr i32) (param $pf i32) (param $use_arm i32)
+    (param $use_ref i32) (param $p_rgb i32) (param $h_rgb i32) (param $ref_tol i32)
 
     (local $i i32) (local $n i32) (local $p i32)
     (local $q0 v128) (local $q1 v128) (local $q2 v128) (local $q3 v128)
@@ -168,6 +185,9 @@
     (local $c_val v128) (local $c_colval v128) (local $c_chr v128)
     (local $c_sat16 v128) (local $c_one v128) (local $c_pf v128)
     (local $c_pfm1 v128) (local $c_128 v128) (local $c_zero v128)
+    (local $c_pr v128) (local $c_pg v128) (local $c_pb v128)
+    (local $c_hr v128) (local $c_hg v128) (local $c_hb v128) (local $c_tol v128)
+    (local $dp0 v128) (local $dp1 v128) (local $dh0 v128) (local $dh1 v128) (local $vplot v128)
 
     (if (i32.lt_u (local.get $pf) (i32.const 1)) (then (local.set $pf (i32.const 1))))
     (local.set $n (i32.mul (local.get $w) (local.get $h)))
@@ -181,6 +201,13 @@
     (local.set $c_pfm1 (i8x16.splat (i32.sub (local.get $pf) (i32.const 1))))
     (local.set $c_128 (i8x16.splat (i32.const 128)))
     (local.set $c_zero (v128.const i32x4 0 0 0 0))
+    (local.set $c_pr (i8x16.splat (i32.shr_u (local.get $p_rgb) (i32.const 16))))
+    (local.set $c_pg (i8x16.splat (i32.shr_u (local.get $p_rgb) (i32.const 8))))
+    (local.set $c_pb (i8x16.splat (local.get $p_rgb)))
+    (local.set $c_hr (i8x16.splat (i32.shr_u (local.get $h_rgb) (i32.const 16))))
+    (local.set $c_hg (i8x16.splat (i32.shr_u (local.get $h_rgb) (i32.const 8))))
+    (local.set $c_hb (i8x16.splat (local.get $h_rgb)))
+    (local.set $c_tol (i16x8.splat (local.get $ref_tol)))
 
     (local.set $i (i32.const 0))
     (local.set $p (i32.const 0x130000)) ;; WARP_RGBA
@@ -223,6 +250,34 @@
                                 (i8x16.gt_u (local.get $vchroma) (local.get $c_chr))))
       ;; Colored human ink: passes exact integer saturation test (handles bright markers with channels up to 255)
       (local.set $vcol (v128.and (local.get $vsat) (i8x16.gt_u (local.get $vchroma) (local.get $c_chr))))
+      (local.set $vplot (local.get $c_zero))
+
+      ;; Sampled ink color references: u8 |a-b| summed into u16 L1 distances (lo/hi 8 lanes)
+      (if (local.get $use_ref)
+        (then
+          (local.set $q0 (call $absdiff (local.get $vr) (local.get $c_pr)))
+          (local.set $q1 (call $absdiff (local.get $vg) (local.get $c_pg)))
+          (local.set $q2 (call $absdiff (local.get $vb) (local.get $c_pb)))
+          (local.set $dp0 (call $sum3_lo (local.get $q0) (local.get $q1) (local.get $q2)))
+          (local.set $dp1 (call $sum3_hi (local.get $q0) (local.get $q1) (local.get $q2)))
+          (local.set $q0 (call $absdiff (local.get $vr) (local.get $c_hr)))
+          (local.set $q1 (call $absdiff (local.get $vg) (local.get $c_hg)))
+          (local.set $q2 (call $absdiff (local.get $vb) (local.get $c_hb)))
+          (local.set $dh0 (call $sum3_lo (local.get $q0) (local.get $q1) (local.get $q2)))
+          (local.set $dh1 (call $sum3_hi (local.get $q0) (local.get $q1) (local.get $q2)))
+          ;; human-colored = dH <= tol && dH < dP ; plotter-colored = dP <= tol && dP < dH
+          (local.set $vcol
+            (i8x16.narrow_i16x8_s
+              (v128.and (i16x8.le_u (local.get $dh0) (local.get $c_tol)) (i16x8.lt_u (local.get $dh0) (local.get $dp0)))
+              (v128.and (i16x8.le_u (local.get $dh1) (local.get $c_tol)) (i16x8.lt_u (local.get $dh1) (local.get $dp1)))))
+          (local.set $vplot
+            (i8x16.narrow_i16x8_s
+              (v128.and (i16x8.le_u (local.get $dp0) (local.get $c_tol)) (i16x8.lt_u (local.get $dp0) (local.get $dh0)))
+              (v128.and (i16x8.le_u (local.get $dp1) (local.get $c_tol)) (i16x8.lt_u (local.get $dp1) (local.get $dh1)))))
+          ;; Sampled human color always counts as ink (e.g. light/pastel markers above val_thresh)
+          (local.set $vink (v128.or (local.get $vink) (local.get $vcol)))
+        )
+      )
       (local.set $vnot_traj (v128.not (i8x16.gt_u (v128.load offset=0x290000 (local.get $i)) (local.get $c_128))))
 
       ;; Select separation mode (0=hybrid, 1=chroma, 2=traj mask)
@@ -235,6 +290,9 @@
           )
         )
       )
+
+      ;; Pixels matching the sampled plotter ink are never human strokes
+      (local.set $vhuman (v128.andnot (local.get $vhuman) (local.get $vplot)))
 
       ;; Arm occlusion freeze + temporal persistence counter
       (local.set $vprev (v128.load offset=0x3B0000 (local.get $i)))

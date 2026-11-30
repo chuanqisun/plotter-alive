@@ -5,6 +5,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>04 CV SANDBOX // plotter-alive</title>
   <link rel="stylesheet" href="/src/styles/minimal.css" />
+  <style>
+    .ink-swatch { display: inline-block; width: 18px; height: 18px; border: 1px solid #000;
+      background: repeating-linear-gradient(45deg, #fff 0 3px, #ccc 3px 6px); }
+    #rgbCanvas.sampling { cursor: crosshair; outline: 2px dashed #000; outline-offset: 2px; }
+  </style>
 </head>
 <body>
   <nav id="app-nav"></nav>
@@ -43,6 +48,17 @@
     <button id="btnSaveTuning">SAVE TUNING</button>
   </div>
 
+  <div class="bar">
+    <strong>FOCUS:</strong>
+    <label><input id="chkManualFocus" type="checkbox" disabled />MANUAL</label>
+    <button id="btnFocusMinus" disabled>&minus;</button>
+    <input id="rngFocus" type="range" min="0" max="1" step="1" value="0" disabled style="width:180px;" />
+    <button id="btnFocusPlus" disabled>+</button>
+    <span id="valFocus">&mdash;</span>
+    <span>SHARPNESS: <strong id="valSharp">&mdash;</strong></span>
+    <span id="focusStatus" class="muted">Select a webcam to enable focus control.</span>
+  </div>
+
   <div class="grid">
     <div class="panel">
       <div class="panel-title">LIVE CV OUTPUT // RECTIFIED RGB &amp; WAT SIMD128 FIELD + SDF NORMALS</div>
@@ -58,6 +74,20 @@
         </div>
       </div>
       <pre id="liveCvStats" style="margin-top:8px; height:76px;"></pre>
+
+      <div class="panel-title" style="margin-top:10px;">INK COLOR REFERENCES // DRAG A CIRCLE ON RECTIFIED RGB TO SAMPLE</div>
+      <div style="display:flex; flex-wrap:wrap; gap:8px 12px; align-items:center;">
+        <button id="btnSamplePlotter">SAMPLE PLOTTER INK</button>
+        <span class="ink-swatch" id="swPlotter"></span><span id="txtPlotter" class="muted">not sampled</span>
+        <button id="btnSampleHuman">SAMPLE HUMAN INK</button>
+        <span class="ink-swatch" id="swHuman"></span><span id="txtHuman" class="muted">not sampled</span>
+      </div>
+      <div style="display:flex; flex-wrap:wrap; gap:8px 12px; align-items:center; margin-top:6px;">
+        <label>TOL:<input id="rngInkTol" type="range" min="30" max="300" step="5" value="120" style="width:80px;" /><span id="valInkTol">120</span></label>
+        <label><input id="chkInkColors" type="checkbox" checked />USE COLOR REFS</label>
+        <button id="btnClearInk">CLEAR</button>
+        <span id="inkStatus" class="muted">Colors are saved automatically and used by Studio &amp; Growth (webcam).</span>
+      </div>
     </div>
 
     <div class="panel" style="flex:1; min-width:380px;">

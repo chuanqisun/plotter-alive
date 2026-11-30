@@ -5,6 +5,25 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>02 PROJECTION // plotter-alive</title>
   <link rel="stylesheet" href="/src/styles/minimal.css" />
+  <style>
+    /* Registration sheet must print at exact 1:1 mm scale: 2 copies per US Letter page. */
+    #printSheet svg { display: block; max-width: none; flex: none; }
+    #printSheet .print-only { display: none; }
+    @page { size: letter portrait; margin: 0; }
+    @media print {
+      html, body { margin: 0 !important; padding: 0 !important; max-width: none !important; }
+      body > *:not(.print-sheet) { display: none !important; }
+      .print-sheet { border: 0 !important; padding: 0 !important; margin: 0 !important; }
+      #printSheet {
+        width: 215.9mm; height: 279.4mm; overflow: hidden;
+        -webkit-print-color-adjust: exact; print-color-adjust: exact; break-inside: avoid;
+      }
+      #printSheet .print-only { display: flex; }
+      #printSheet .sheet-half {
+        height: 139.7mm; display: flex; align-items: center; justify-content: center;
+      }
+    }
+  </style>
 </head>
 <body>
   <nav id="app-nav"></nav>
@@ -53,8 +72,8 @@
     </div>
   </div>
 
-  <div class="panel" style="margin-top:14px;">
-    <div class="panel-title no-print">3. PRINTABLE 1:1 60x90mm PAPER REGISTRATION TARGET (PRINT AT 100% SCALE)</div>
+  <div class="panel print-sheet" style="margin-top:14px;">
+    <div class="panel-title no-print">3. PRINTABLE 1:1 60x90mm PAPER REGISTRATION TARGET (PRINT AT 100% SCALE, 2 PER US LETTER)</div>
     <div id="printSheet"></div>
   </div>
 
