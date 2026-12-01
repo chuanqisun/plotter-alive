@@ -1,17 +1,8 @@
 ![Cover](./public/assets/cover-01.webp)
 
-# plotter-alive
+# Plotter Alive
 
-A creative partner: realtime drawing with a [Line-us](https://www.line-us.com/) robot arm.
-
-## Design
-
-- Inspired by [Sougwen Chung](https://sougwen.com/), I wanted to explore realtime interaction with a drawing robot arm.
-- I'm using a [Line-us](https://www.line-us.com/) plotter I found in our lab's storage bin. It seems to be an old gadget that others had abandoned. Let's give it a new life!
-- I spent a ton of time trying to upgrade the plotter's firmware so a web app could control it directly over WebSocket. (With Claude's help, I found an undocumented G-code that triggers a firmware update.)
-- The first prototype worked, but the plotter is too cheap to be precise. I ended up writing a lot of software calibration tools so that what the webcam sees lines up exactly with where the arm goes.
-- The limits of the computer vision and the robot's kinematics decide where the drawing's edge falls.
-  - For human artists: can we draw what we can't see? Can we see what we can't draw? How will a machine help us see and draw beyond our own physical limits?
+Turn your [Line-us](https://www.line-us.com/) plotter into a realtime creative partner.
 
 ## Concepts
 
@@ -19,11 +10,11 @@ A creative partner: realtime drawing with a [Line-us](https://www.line-us.com/) 
 - **Isolation**: the human draws islands, and the plotter draws contour lines around them.
 - **Connection**: the human draws cores, and the plotter connects them like a spider web.
 
-| Concept    | Process                                    | Result                                       |
-| ---------- | ------------------------------------------ | -------------------------------------------- |
-| Reflection | ![Process](./public/assets/bounce.gif)     | ![Output](./public/assets/bounce-01.webp)    |
-| Isolation  | ![Island mode](./public/assets/island.gif) | ![Output](./public/assets/island-01.webp)    |
-| Connection | ![Spider web mode](./public/assets/web.gif) | ![Output](./public/assets/web-01.webp)      |
+| Concept    | Process                                     | Result                                    |
+| ---------- | ------------------------------------------- | ----------------------------------------- |
+| Reflection | ![Process](./public/assets/bounce.gif)      | ![Output](./public/assets/bounce-01.webp) |
+| Isolation  | ![Island mode](./public/assets/island.gif)  | ![Output](./public/assets/island-01.webp) |
+| Connection | ![Spider web mode](./public/assets/web.gif) | ![Output](./public/assets/web-01.webp)    |
 
 ## UI
 
@@ -36,7 +27,14 @@ The UI includes these calibration tools:
 - Camera intrinsics calibration with a checkerboard pattern (focal length, principal point, distortion coefficients)
 - Arm kinematics calibration that fits a transformation matrix from 9 points
 
----
+## Design notes
+
+- Inspired by [Sougwen Chung](https://sougwen.com/), I wanted to explore realtime interaction with a drawing robot arm.
+- I'm using a [Line-us](https://www.line-us.com/) plotter I found in our lab's storage bin. It seems to be an old gadget that others had abandoned. Let's give it a new life!
+- I spent a ton of time trying to upgrade the plotter's firmware so a web app could control it directly over WebSocket. (With Claude's help, I found an undocumented G-code that triggers a firmware update.)
+- The first prototype worked, but the plotter is too cheap to be precise. I ended up writing a lot of software calibration tools so that what the webcam sees lines up exactly with where the arm goes.
+- The limits of the computer vision and the robot's kinematics decide where the drawing's edge falls.
+  - For human artists: can we draw what we can't see? Can we see what we can't draw? How will a machine help us see and draw beyond our own physical limits?
 
 ## Developer Notes
 
@@ -57,11 +55,11 @@ The emulator accepts `--profile=dedicated|shared|nagle|lossy` to simulate networ
 
 ### Pages
 
-| Page          | Role                                                                         |
-| ------------- | ---------------------------------------------------------------------------- |
-| `index.html`     | Navigation hub and status of the active camera and calibration            |
-| `studio.html`    | Reflection prototype (kinetic planner)                                     |
-| `growth.html`    | Isolation and connection prototypes (procedural growth around human ink)   |
+| Page             | Role                                                                         |
+| ---------------- | ---------------------------------------------------------------------------- |
+| `index.html`     | Navigation hub and status of the active camera and calibration               |
+| `studio.html`    | Reflection prototype (kinetic planner)                                       |
+| `growth.html`    | Isolation and connection prototypes (procedural growth around human ink)     |
 | `calibrate.html` | Five steps, saved automatically: focus, lens, paper corners, ink colors, arm |
 
 ### Layout
