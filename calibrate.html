@@ -13,7 +13,7 @@
     .step-body.active { display: block; }
     .row { display: flex; flex-wrap: wrap; gap: 8px 10px; align-items: center; margin-bottom: 8px; }
     .help { margin: 0 0 10px 0; line-height: 1.5; }
-    .ink-swatch { display: inline-block; width: 18px; height: 18px; border: 1px solid #000; vertical-align: middle; }
+    .ink-swatch { display: inline-block; width: 18px; height: 18px; border: 1px solid var(--fg); vertical-align: middle; }
     canvas.clickable { cursor: crosshair; }
     #rectCanvas, #inkCanvas { width: 200px; height: 300px; }
     #inkCanvas { image-rendering: pixelated; }
@@ -165,7 +165,7 @@
           <button id="btnArmReset">RESET TO NOMINAL</button>
         </div>
         <div class="row" style="align-items:flex-start;">
-          <canvas id="armLoupe" width="160" height="160" style="border:1px solid #000;"></canvas>
+          <canvas id="armLoupe" width="160" height="160"></canvas>
           <pre id="armResult" class="result" style="flex:1; margin:0;"></pre>
         </div>
         <details style="margin-top:8px;">

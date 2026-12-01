@@ -94,6 +94,11 @@ export class CameraManager {
     return stream;
   }
 
+  /** The live webcam stream (null when stopped), e.g. for recording. */
+  get mediaStream(): MediaStream | null {
+    return this.stream;
+  }
+
   private get videoTrack(): MediaStreamTrack | null {
     return this.stream?.getVideoTracks()[0] ?? null;
   }

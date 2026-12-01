@@ -39,6 +39,7 @@ import {
   type PlannerState,
 } from '../prototypes/kinetic-planner.ts';
 import { mountNav, setNavStatus } from '../ui/nav.ts';
+import { StreamRecorder } from '../ui/stream-recorder.ts';
 
 mountNav('studio', '// loading WAT SIMD128...');
 
@@ -112,8 +113,8 @@ const hwTwin = new LineUsHardwareTwin();
 let wsClient: WebSocketLineUsTransport | null = null;
 
 
-let cvW = 240;
-let cvH = 360;
+let cvW = 480;
+let cvH = 720;
 let activeQuad: QuadPoints = cal.simQuad;
 let hPaperMm2Cam: HomographyMatrix = solveHomography(activeQuad, [[0, 0], [PAPER_W_MM, 0], [PAPER_W_MM, PAPER_H_MM], [0, PAPER_H_MM]]);
 const simCamLut = new Int32Array(CAM_W * CAM_H);
@@ -341,11 +342,13 @@ function stepHostPlanner(nowMs: number): void {
   }
 }
 
+// Stage: dark workspace (UI theme) around a light sheet of paper (depicts the real paper + ink).
+const ARM_GRAY = '#9a9a9a'; // visible over both the black workspace and the white paper
 function renderStage(): void {
-  sctx.fillStyle = '#fff';
+  sctx.fillStyle = '#000';
   sctx.fillRect(0, 0, stageCanvas.width, stageCanvas.height);
 
-  sctx.strokeStyle = '#eee';
+  sctx.strokeStyle = '#222';
   sctx.lineWidth = 1;
   for (let x = -10; x <= 100; x += 10) {
     const p = mm2s(x, 0);
@@ -390,8 +393,8 @@ function renderStage(): void {
 
   const b1 = mm2s(-10, 18);
   const b2 = mm2s(8, -18);
-  sctx.fillStyle = '#fff';
-  sctx.strokeStyle = '#000';
+  sctx.fillStyle = '#000';
+  sctx.strokeStyle = '#fff';
   sctx.lineWidth = 1.5;
   sctx.fillRect(b1.x, b1.y, b2.x - b1.x, b2.y - b1.y);
   sctx.strokeRect(b1.x, b1.y, b2.x - b1.x, b2.y - b1.y);
@@ -399,17 +402,17 @@ function renderStage(): void {
   const o = mm2s(0, 0);
   const e = mm2s(hwTwin.elbowX, hwTwin.elbowY);
   const nib = mm2s(hwTwin.physX, hwTwin.physY);
-  sctx.strokeStyle = '#000';
+  sctx.strokeStyle = ARM_GRAY;
   sctx.lineWidth = 3;
   sctx.lineCap = 'round';
   sctx.beginPath(); sctx.moveTo(o.x, o.y); sctx.lineTo(e.x, e.y); sctx.lineTo(nib.x, nib.y); sctx.stroke();
 
   for (const pt of [o, e]) {
-    sctx.fillStyle = '#fff';
+    sctx.fillStyle = '#000';
     sctx.beginPath(); sctx.arc(pt.x, pt.y, 3.5, 0, Math.PI * 2); sctx.fill();
     sctx.stroke();
   }
-  sctx.fillStyle = hwTwin.physZ < 150 ? '#000' : '#fff';
+  sctx.fillStyle = hwTwin.physZ < 150 ? ARM_GRAY : '#000'; // filled = pen down
   sctx.beginPath(); sctx.arc(nib.x, nib.y, 4, 0, Math.PI * 2); sctx.fill();
   sctx.stroke();
 }
@@ -496,16 +499,27 @@ stageCanvas.addEventListener('pointerup', () => {
 });
 
 const btnPlay = document.getElementById('btnPlay') as HTMLButtonElement;
-btnPlay.onclick = () => {
-  isRunning = !isRunning;
+// START records the camera stream (webcam, or the simulated camera canvas); PAUSE / HOME stops the
+// recording and downloads it.
+const recorder = new StreamRecorder();
+let simRecordStream: MediaStream | null = null;
+function setRunning(run: boolean): void {
+  isRunning = run;
   btnPlay.textContent = isRunning ? 'PAUSE' : 'START';
   btnPlay.classList.toggle('active', isRunning);
-};
+  if (run) {
+    const stream = selCamera.value === 'sim'
+      ? (simRecordStream ??= rawCamC.captureStream(30))
+      : camMgr.mediaStream;
+    recorder.start(stream);
+  } else {
+    void recorder.stopAndDownload('studio-camera');
+  }
+}
+btnPlay.onclick = () => setRunning(!isRunning);
 (document.getElementById('btnRelaunch') as HTMLButtonElement).onclick = () => { isPlacing = true; };
 (document.getElementById('btnHome') as HTMLButtonElement).onclick = () => {
-  isRunning = false;
-  btnPlay.textContent = 'START';
-  btnPlay.classList.remove('active');
+  setRunning(false);
   plan.penDown = false;
   dispatchGCode(performance.now(), formatG28());
 };

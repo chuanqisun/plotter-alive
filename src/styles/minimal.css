@@ -1,38 +1,47 @@
+/* Minimal high-contrast dark theme: white on black. `color-scheme: dark` makes the browser render native
+   controls (selects, inputs, checkboxes, range sliders, scrollbars) dark as well. Printing switches back
+   to black on white so the 1:1 calibration sheets come out correctly. */
+:root {
+  color-scheme: dark;
+  --bg: #000;
+  --fg: #fff;
+}
 *, *::before, *::after { box-sizing: border-box; }
 html, body {
   margin: 0;
   padding: 0;
-  background: #fff;
-  color: #000;
+  background: var(--bg);
+  color: var(--fg);
   font: 12px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-variant-numeric: tabular-nums;
 }
 body { padding: 12px 16px; max-width: 1440px; }
+a { color: var(--fg); }
 nav {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  border-bottom: 2px solid #000;
+  border-bottom: 2px solid var(--fg);
   padding-bottom: 8px;
   margin-bottom: 12px;
 }
 nav .links { display: flex; flex-wrap: wrap; gap: 4px; }
 nav a {
-  color: #000;
+  color: var(--fg);
   text-decoration: none;
-  border: 1px solid #000;
+  border: 1px solid var(--fg);
   padding: 3px 8px;
 }
-nav a.active, nav a:hover { background: #000; color: #fff; }
+nav a.active, nav a:hover { background: var(--fg); color: var(--bg); }
 .bar {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 8px 12px;
   padding: 6px 0;
-  border-bottom: 1px solid #000;
+  border-bottom: 1px solid var(--fg);
 }
 .grid {
   display: flex;
@@ -41,41 +50,45 @@ nav a.active, nav a:hover { background: #000; color: #fff; }
   align-items: flex-start;
   margin-top: 12px;
 }
-.panel { border: 1px solid #000; padding: 8px; }
+.panel { border: 1px solid var(--fg); padding: 8px; }
 .panel-title {
   font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.04em;
-  border-bottom: 1px solid #000;
+  border-bottom: 1px solid var(--fg);
   padding-bottom: 4px;
   margin: 0 0 8px 0;
 }
-button, select, input[type="text"], input[type="number"] {
+button, select, input[type="text"], input[type="number"], textarea {
   font: inherit;
-  color: #000;
-  background: #fff;
-  border: 1px solid #000;
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid var(--fg);
   padding: 2px 7px;
   border-radius: 0;
 }
 button { cursor: pointer; }
-button:hover, button.active { background: #000; color: #fff; }
+button:hover, button.active { background: var(--fg); color: var(--bg); }
 button:disabled { opacity: 0.4; cursor: not-allowed; }
-input[type="range"] { vertical-align: middle; accent-color: #000; }
-canvas { display: block; border: 1px solid #000; touch-action: none; }
+button:disabled:hover { background: var(--bg); color: var(--fg); }
+:focus-visible { outline: 2px solid var(--fg); outline-offset: 2px; }
+input[type="range"], input[type="checkbox"] { vertical-align: middle; accent-color: var(--fg); }
+canvas { display: block; border: 1px solid var(--fg); touch-action: none; }
 pre {
   margin: 0;
   padding: 6px;
-  border: 1px solid #000;
-  background: #fff;
+  border: 1px solid var(--fg);
+  background: var(--bg);
+  color: var(--fg);
   overflow: auto;
   white-space: pre-wrap;
 }
 table { width: 100%; border-collapse: collapse; }
-th, td { border: 1px solid #000; padding: 3px 6px; text-align: left; }
-th { background: #000; color: #fff; font-weight: 600; }
-.muted { opacity: 0.65; }
+th, td { border: 1px solid var(--fg); padding: 3px 6px; text-align: left; }
+th { background: var(--fg); color: var(--bg); font-weight: 600; }
+.muted { opacity: 0.7; }
 @media print {
+  :root { color-scheme: light; --bg: #fff; --fg: #000; }
   nav, .no-print { display: none !important; }
   body { padding: 0; }
 }

@@ -331,11 +331,11 @@ function drawQuadOverlay(editing: boolean): void {
   }
   // 4x magnifier around the cursor / dragged corner
   const [lx, ly] = dragIdx >= 0 ? q[dragIdx] : hoverPt;
-  loupeCtx.fillStyle = '#fff';
+  loupeCtx.fillStyle = '#000';
   loupeCtx.fillRect(0, 0, 128, 128);
   loupeCtx.imageSmoothingEnabled = false;
   loupeCtx.drawImage(rawOff, lx - 16, ly - 16, 32, 32, 0, 0, 128, 128);
-  loupeCtx.strokeStyle = '#000';
+  loupeCtx.strokeStyle = '#c81e1e';
   loupeCtx.beginPath();
   loupeCtx.moveTo(64, 0); loupeCtx.lineTo(64, 128);
   loupeCtx.moveTo(0, 64); loupeCtx.lineTo(128, 64);
@@ -715,7 +715,7 @@ function loop(now: number): void {
     drawArmOverlay();
     // 4x magnifier around the cursor (5 x 5 mm of paper)
     const half = 2.5 * PX_PER_MM;
-    armLoupeCtx.fillStyle = '#fff';
+    armLoupeCtx.fillStyle = '#000';
     armLoupeCtx.fillRect(0, 0, 160, 160);
     if (armHover) {
       armLoupeCtx.imageSmoothingEnabled = false;
