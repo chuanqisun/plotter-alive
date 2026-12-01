@@ -1,8 +1,8 @@
-![Cover](./public/assets/cover-01.webp)
-
 # Plotter Alive
 
 Turn your [Line-us](https://www.line-us.com/) plotter into a realtime creative partner.
+
+![Cover](./public/assets/cover-01.webp)
 
 ## Concepts
 
