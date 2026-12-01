@@ -107,14 +107,15 @@
       <div class="step-body" data-step="3">
         <p class="help">Print the registration sheet at <strong>100% scale</strong> and fix it under the
           plotter. Press <strong>CLICK 4 CORNERS</strong> and click the corners of the 60x90mm rectangle on the
-          camera view in order: top-left, top-right, bottom-right, bottom-left. Drag a corner to fine-tune
-          (use the magnifier). The rectified view should show the rectangle edge-to-edge. Saved automatically.</p>
+          camera view in order: top-left, top-right, bottom-right, bottom-left. Then fine-tune: click a corner
+          to lock the magnifier onto it and <strong>drag inside the magnifier</strong> until the red cross sits
+          exactly on the corner (moves 1/6 of your mouse motion; arrow keys nudge 0.25 px). Saved automatically.</p>
         <div class="row">
           <button id="btnPrintSheet">PRINT REGISTRATION SHEET</button>
           <button id="btnPick4">CLICK 4 CORNERS</button>
         </div>
         <div class="row" style="align-items:flex-start;">
-          <canvas id="loupeCanvas" width="128" height="128" style="image-rendering:pixelated;"></canvas>
+          <canvas id="loupeCanvas" width="192" height="192" style="image-rendering:pixelated; touch-action:none;"></canvas>
           <div id="paperStatus" class="muted" style="max-width:220px;"></div>
         </div>
       </div>

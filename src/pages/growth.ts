@@ -115,7 +115,7 @@ const HUMAN_INK = '#0a2090';
 const PLOTTER_INK = '#c81e1e';
 const camQueue = new CameraDelayQueue();
 const hwTwin = new LineUsHardwareTwin();
-const growthEngine = new ProceduralGrowthEngine('silk');
+const growthEngine = new ProceduralGrowthEngine('contours');
 let wsClient: WebSocketLineUsTransport | null = null;
 
 
@@ -750,7 +750,7 @@ INK DRAWN   : ${totalInkMm.toFixed(1)} mm (${(totalInkMm / 10).toFixed(1)} cm)`;
 (async () => {
   await populateCameraSelect(selCamera, camMgr, cal.cameraDeviceId, false);
   await cvEngine.initFromUrl('/cv_hand_simd.wasm');
-  selectAlgorithm('silk');
+  selectAlgorithm('contours');
   if (selCamera.value !== 'sim') await switchCamera(selCamera.value);
   configureResolution();
   loadStory('archipelago');

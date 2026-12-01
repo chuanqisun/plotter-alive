@@ -80,8 +80,8 @@ export function mountFocusControl(opts: {
     valFocus.textContent = rng.value;
     setEnabled(true);
     status.textContent = saved
-      ? `Saved: ${describe(saved)} (range ${caps.min}..${caps.max}).`
-      : `Camera focus range ${caps.min}..${caps.max}. Not saved yet.`;
+      ? `Saved: ${describe(saved)} (range ${caps.min}..${caps.max}, step ${caps.step} — finest the camera supports).`
+      : `Camera focus range ${caps.min}..${caps.max}, step ${caps.step} (finest the camera supports). Not saved yet.`;
   }
 
   async function applyFromUi(): Promise<void> {

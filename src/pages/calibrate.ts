@@ -100,6 +100,7 @@ function setStep(n: number): void {
   $('stepTitle').textContent = STEP_TITLES[n];
   sampleTarget = null;
   pickStep = -1;
+  selIdx = -1;
   camCanvas.classList.toggle('clickable', n === 3);
   rectCanvas.classList.toggle('clickable', n === 4 || n === 5);
   // Bigger paper view while clicking dots
@@ -268,8 +269,16 @@ chkUseLens.onchange = () => { cal.useIntrinsics = chkUseLens.checked; save(); re
 const btnPick4 = $<HTMLButtonElement>('btnPick4');
 const CORNER_NAMES = ['TOP-LEFT', 'TOP-RIGHT', 'BOTTOM-RIGHT', 'BOTTOM-LEFT'];
 let pickStep = -1;
-let dragIdx = -1;
+let dragIdx = -1; // corner being dragged on the camera view
+let selIdx = -1; // corner the magnifier is locked to (-1: magnifier follows the cursor)
 let hoverPt: [number, number] = [CAM_W / 2, CAM_H / 2];
+
+// Magnifier: LOUPE_SRC x LOUPE_SRC camera px shown on the LOUPE_PX canvas (6x).
+const LOUPE_PX = 192;
+const LOUPE_SRC = 32;
+const LOUPE_ZOOM = LOUPE_PX / LOUPE_SRC;
+const loupeCanvas = $<HTMLCanvasElement>('loupeCanvas');
+let loupeDrag: { startX: number; startY: number; corner: [number, number]; view: [number, number] } | null = null;
 
 function paperStatus(msg: string): void { $('paperStatus').textContent = msg; }
 
@@ -281,8 +290,16 @@ function camPoint(ev: PointerEvent): [number, number] {
   ];
 }
 
+const fmt = ([x, y]: [number, number]) => `(${x.toFixed(2)}, ${y.toFixed(2)})`;
+function selectCorner(i: number): void {
+  selIdx = i;
+  paperStatus(i < 0 ? '' : `${CORNER_NAMES[i]} selected ${fmt(activeQuad()[i])}. Drag inside the magnifier ` +
+    '(or use the arrow keys) to fine-tune; click another corner to switch.');
+}
+
 btnPick4.onclick = () => {
   pickStep = 0;
+  selIdx = -1;
   paperStatus(`Click corner 1/4: ${CORNER_NAMES[0]}.`);
 };
 camCanvas.addEventListener('pointerdown', (ev) => {
@@ -292,18 +309,22 @@ camCanvas.addEventListener('pointerdown', (ev) => {
   const q = activeQuad();
   if (pickStep >= 0) {
     q[pickStep] = pt;
+    const just = pickStep;
     pickStep++;
     if (pickStep >= 4) {
       pickStep = -1;
       save();
-      paperStatus('Saved. Drag any corner to fine-tune.');
+      selectCorner(just);
     } else {
       paperStatus(`Click corner ${pickStep + 1}/4: ${CORNER_NAMES[pickStep]}.`);
     }
     return;
   }
   dragIdx = q.findIndex(([qx, qy]) => Math.hypot(qx - pt[0], qy - pt[1]) < 16 * UI);
-  if (dragIdx >= 0) camCanvas.setPointerCapture(ev.pointerId);
+  if (dragIdx >= 0) {
+    selectCorner(dragIdx);
+    camCanvas.setPointerCapture(ev.pointerId);
+  }
 });
 camCanvas.addEventListener('pointermove', (ev) => {
   if (step !== 3) return;
@@ -311,7 +332,46 @@ camCanvas.addEventListener('pointermove', (ev) => {
   if (dragIdx >= 0) activeQuad()[dragIdx] = hoverPt;
 });
 camCanvas.addEventListener('pointerup', () => {
-  if (dragIdx >= 0) { dragIdx = -1; save(); paperStatus('Saved.'); }
+  if (dragIdx >= 0) { const i = dragIdx; dragIdx = -1; save(); selectCorner(i); }
+});
+
+// Fine-tuning inside the magnifier: drag moves the selected corner at 1/LOUPE_ZOOM of the mouse motion
+// (sub-pixel). The view stays put while dragging and recentres on release.
+loupeCanvas.addEventListener('pointerdown', (ev) => {
+  if (step !== 3 || selIdx < 0) return;
+  const c = activeQuad()[selIdx];
+  loupeDrag = { startX: ev.clientX, startY: ev.clientY, corner: [c[0], c[1]], view: [c[0], c[1]] };
+  loupeCanvas.setPointerCapture(ev.pointerId);
+});
+loupeCanvas.addEventListener('pointermove', (ev) => {
+  if (!loupeDrag || selIdx < 0) return;
+  const r = loupeCanvas.getBoundingClientRect();
+  const k = (LOUPE_PX / r.width) / LOUPE_ZOOM; // screen px -> camera px
+  const x = loupeDrag.corner[0] + (ev.clientX - loupeDrag.startX) * k;
+  const y = loupeDrag.corner[1] + (ev.clientY - loupeDrag.startY) * k;
+  activeQuad()[selIdx] = [Math.max(0, Math.min(CAM_W - 1, x)), Math.max(0, Math.min(CAM_H - 1, y))];
+});
+const endLoupeDrag = () => {
+  if (!loupeDrag) return;
+  loupeDrag = null;
+  save();
+  selectCorner(selIdx);
+};
+loupeCanvas.addEventListener('pointerup', endLoupeDrag);
+loupeCanvas.addEventListener('pointercancel', endLoupeDrag);
+
+// Arrow keys nudge the selected corner by 0.25 camera px (Shift: 2 px)
+window.addEventListener('keydown', (ev) => {
+  if (step !== 3 || selIdx < 0 || !ev.key.startsWith('Arrow')) return;
+  if ((ev.target as HTMLElement)?.closest?.('input, select, textarea')) return;
+  const d = ev.shiftKey ? 2 : 0.25;
+  const c = activeQuad()[selIdx];
+  const nx = c[0] + (ev.key === 'ArrowLeft' ? -d : ev.key === 'ArrowRight' ? d : 0);
+  const ny = c[1] + (ev.key === 'ArrowUp' ? -d : ev.key === 'ArrowDown' ? d : 0);
+  activeQuad()[selIdx] = [Math.max(0, Math.min(CAM_W - 1, nx)), Math.max(0, Math.min(CAM_H - 1, ny))];
+  ev.preventDefault();
+  save();
+  selectCorner(selIdx);
 });
 
 function drawQuadOverlay(editing: boolean): void {
@@ -324,22 +384,41 @@ function drawQuadOverlay(editing: boolean): void {
   cctx.closePath();
   cctx.stroke();
   if (!editing) return;
+  // Hollow handles so the paper corner itself stays visible; selected / active corner in red
   for (let i = 0; i < 4; i++) {
-    cctx.fillStyle = dragIdx === i || pickStep === i ? '#000' : '#fff';
-    cctx.fillRect(q[i][0] - 5 * UI, q[i][1] - 5 * UI, 10 * UI, 10 * UI);
-    cctx.strokeRect(q[i][0] - 5 * UI, q[i][1] - 5 * UI, 10 * UI, 10 * UI);
+    const hot = i === selIdx || i === dragIdx || i === pickStep;
+    cctx.strokeStyle = hot ? '#c81e1e' : '#000';
+    cctx.lineWidth = (hot ? 2 : 1.5) * UI;
+    cctx.strokeRect(q[i][0] - 6 * UI, q[i][1] - 6 * UI, 12 * UI, 12 * UI);
   }
-  // 4x magnifier around the cursor / dragged corner
-  const [lx, ly] = dragIdx >= 0 ? q[dragIdx] : hoverPt;
+  cctx.lineWidth = 1.5 * UI;
+
+  // Magnifier: locked to the selected corner (view frozen while dragging inside it), else follows the cursor
+  const view = loupeDrag ? loupeDrag.view : selIdx >= 0 ? q[selIdx] : hoverPt;
+  const half = LOUPE_SRC / 2;
   loupeCtx.fillStyle = '#000';
-  loupeCtx.fillRect(0, 0, 128, 128);
+  loupeCtx.fillRect(0, 0, LOUPE_PX, LOUPE_PX);
   loupeCtx.imageSmoothingEnabled = false;
-  loupeCtx.drawImage(rawOff, lx - 16, ly - 16, 32, 32, 0, 0, 128, 128);
-  loupeCtx.strokeStyle = '#c81e1e';
-  loupeCtx.beginPath();
-  loupeCtx.moveTo(64, 0); loupeCtx.lineTo(64, 128);
-  loupeCtx.moveTo(0, 64); loupeCtx.lineTo(128, 64);
-  loupeCtx.stroke();
+  loupeCtx.drawImage(rawOff, view[0] - half, view[1] - half, LOUPE_SRC, LOUPE_SRC, 0, 0, LOUPE_PX, LOUPE_PX);
+  if (selIdx >= 0) {
+    // Corner marker at its (sub-pixel) position within the view
+    const mx = (q[selIdx][0] - (view[0] - half)) * LOUPE_ZOOM;
+    const my = (q[selIdx][1] - (view[1] - half)) * LOUPE_ZOOM;
+    loupeCtx.strokeStyle = '#c81e1e';
+    loupeCtx.lineWidth = 1;
+    loupeCtx.beginPath();
+    loupeCtx.moveTo(mx, 0); loupeCtx.lineTo(mx, LOUPE_PX);
+    loupeCtx.moveTo(0, my); loupeCtx.lineTo(LOUPE_PX, my);
+    loupeCtx.stroke();
+    loupeCtx.beginPath(); loupeCtx.arc(mx, my, 6, 0, Math.PI * 2); loupeCtx.stroke();
+  } else {
+    loupeCtx.strokeStyle = 'rgba(200,30,30,0.6)';
+    loupeCtx.beginPath();
+    loupeCtx.moveTo(LOUPE_PX / 2, 0); loupeCtx.lineTo(LOUPE_PX / 2, LOUPE_PX);
+    loupeCtx.moveTo(0, LOUPE_PX / 2); loupeCtx.lineTo(LOUPE_PX, LOUPE_PX / 2);
+    loupeCtx.stroke();
+  }
+  loupeCanvas.style.cursor = selIdx >= 0 ? (loupeDrag ? 'grabbing' : 'grab') : 'default';
 }
 
 // ---------------------------------------------------------------------------
