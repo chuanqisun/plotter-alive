@@ -186,6 +186,7 @@ let still: { image: ImageData; corners: Corners | null } | null = null;
 function refreshLensUi(msg?: string): void {
   chkUseLens.checked = cal.useIntrinsics && Boolean(cal.intrinsics);
   chkUseLens.disabled = !cal.intrinsics;
+  $<HTMLButtonElement>('btnDownloadLens').disabled = !cal.intrinsics;
   btnSolve.disabled = lensPoses.length < 5 || still !== null;
   $<HTMLButtonElement>('btnCapture').disabled = isSim() || still !== null;
   $<HTMLButtonElement>('btnKeep').disabled = !still?.corners;
@@ -260,6 +261,17 @@ $<HTMLButtonElement>('btnClearLens').onclick = () => {
   cal.useIntrinsics = false;
   save();
   refreshLensUi();
+};
+$<HTMLButtonElement>('btnDownloadLens').onclick = () => {
+  const intr = cal.intrinsics;
+  if (!intr) return;
+  const body = JSON.stringify({ ...intr, board: DEFAULT_BOARD_SPEC }, null, 2) + '\n';
+  const url = URL.createObjectURL(new Blob([body], { type: 'application/json' }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `plotter-alive-intrinsics-${intr.width}x${intr.height}.json`;
+  a.click();
+  URL.revokeObjectURL(url);
 };
 chkUseLens.onchange = () => { cal.useIntrinsics = chkUseLens.checked; save(); refreshLensUi(); };
 
